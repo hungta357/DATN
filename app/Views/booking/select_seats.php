@@ -15,15 +15,9 @@
             <!-- CỘT TRÁI: SƠ ĐỒ GHẾ PHONG CÁCH BETA CINEMAS -->
             <div class="col-lg-8">
                 <div class="card border-0 shadow-sm p-4 text-center bg-white rounded-4">
-                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-                        <h5 class="oswald-font fw-bold text-uppercase mb-0" style="color: var(--beta-blue);">
-                            SƠ ĐỒ GHẾ — <?= htmlspecialchars(strtoupper($show['room_name'])) ?>
-                        </h5>
-                        <span class="badge bg-success-subtle text-success border border-success-subtle px-3 py-2" id="realtimeSyncBadge">
-                            <span class="spinner-grow spinner-grow-sm me-1" style="width:8px;height:8px;" role="status"></span>
-                            Đồng bộ ghế trực tuyến (<span id="lastSyncTimeText"><?= date('H:i:s') ?></span>)
-                        </span>
-                    </div>
+                    <h5 class="oswald-font fw-bold text-uppercase mb-3" style="color: var(--beta-blue);">
+                        SƠ ĐỒ GHẾ — <?= htmlspecialchars(strtoupper($show['room_name'])) ?>
+                    </h5>
                     <div id="seatConflictAlert" class="alert alert-danger py-2 px-3 small text-start d-none mb-2"></div>
                     <div class="text-muted small text-uppercase fw-semibold mb-1">MÀN HÌNH CHIẾU (SCREEN)</div>
                     <div class="screen-bar"></div>
