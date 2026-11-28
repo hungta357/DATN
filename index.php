@@ -80,6 +80,9 @@ switch ($route) {
     case 'auth/login':
         (new AuthController())->login();
         break;
+    case 'staff/login':
+        (new AuthController())->staffLogin();
+        break;
     case 'auth/register':
         (new AuthController())->register();
         break;

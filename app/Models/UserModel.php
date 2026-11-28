@@ -17,12 +17,18 @@ class UserModel extends BaseModel
         // Chuẩn hóa email để tránh trường hợp đăng ký/đăng nhập khác chữ hoa-thường.
         $email = trim($email);
 
-        // Chỉ khởi tạo tài khoản quản trị khi thực sự đăng nhập bằng admin.
+        // Chỉ khởi tạo tài khoản quản trị / nhân viên khi thực sự đăng nhập bằng admin hoặc staff.
         if (strtolower($email) === 'admin') {
             $email = 'admin@cinema.vn';
         }
+        if (strtolower($email) === 'staff') {
+            $email = 'staff@cinema.vn';
+        }
         if (strtolower($email) === 'admin@cinema.vn') {
             $this->ensureDedicatedAdmin();
+        }
+        if (strtolower($email) === 'staff@cinema.vn') {
+            $this->ensureDedicatedStaff();
         }
 
         $stmt = $this->db->prepare("SELECT * FROM users WHERE LOWER(email) = LOWER(:email) LIMIT 1");
@@ -83,6 +89,43 @@ class UserModel extends BaseModel
             if ($role) {
                 $stmtUr = $this->db->prepare("INSERT IGNORE INTO user_roles (user_id, role_id, created_at) VALUES (:uid, :rid, NOW())");
                 $stmtUr->execute(['uid' => $adminId, 'rid' => $role['id']]);
+            }
+        } catch (\Throwable $e) {
+            // Bỏ qua nếu DB chưa khởi tạo xong
+        }
+    }
+
+    /**
+     * Đảm bảo tài khoản Nhân viên (Staff) mẫu luôn tồn tại trong DB
+     * Tài khoản mặc định: staff@cinema.vn (hoặc staff) | Mật khẩu mặc định: password
+     */
+    public function ensureDedicatedStaff(): void
+    {
+        try {
+            $this->db->exec("INSERT IGNORE INTO roles (id, name, display_name, description) VALUES (2, 'staff', 'Nhan vien', 'Ho tro van hanh rap va soat ve')");
+
+            $stmt = $this->db->prepare("SELECT id FROM users WHERE email = 'staff@cinema.vn' LIMIT 1");
+            $stmt->execute();
+            $staff = $stmt->fetch();
+
+            if (!$staff) {
+                $hash = password_hash('password', PASSWORD_BCRYPT);
+                $stmtInsert = $this->db->prepare("
+                    INSERT INTO users (name, email, phone, password, status, created_at, updated_at)
+                    VALUES ('Nhân Viên Soát Vé', 'staff@cinema.vn', '0901000002', :pw, 'active', NOW(), NOW())
+                ");
+                $stmtInsert->execute(['pw' => $hash]);
+                $staffId = (int) $this->db->lastInsertId();
+            } else {
+                $staffId = (int) $staff['id'];
+            }
+
+            $stmtRole = $this->db->prepare("SELECT id FROM roles WHERE name = 'staff' LIMIT 1");
+            $stmtRole->execute();
+            $role = $stmtRole->fetch();
+            if ($role) {
+                $stmtUr = $this->db->prepare("INSERT IGNORE INTO user_roles (user_id, role_id, created_at) VALUES (:uid, :rid, NOW())");
+                $stmtUr->execute(['uid' => $staffId, 'rid' => $role['id']]);
             }
         } catch (\Throwable $e) {
             // Bỏ qua nếu DB chưa khởi tạo xong

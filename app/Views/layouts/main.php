@@ -394,6 +394,8 @@ $headerCinema = $cinemaInfo ?? $userModelHeader->getCinemaInfo();
                 <a href="?route=auth/login"><i class="bi bi-person-circle me-1"></i>Đăng nhập</a>
                 <span>|</span>
                 <a href="?route=auth/register"><i class="bi bi-person-plus me-1"></i>Đăng ký thành viên</a>
+                <span>|</span>
+                <a href="?route=staff/login" class="text-warning fw-semibold"><i class="bi bi-person-badge-fill me-1"></i>Nhân viên rạp</a>
             <?php endif; ?>
         </div>
     </div>
@@ -505,6 +507,7 @@ $headerCinema = $cinemaInfo ?? $userModelHeader->getCinemaInfo();
                         <a href="?route=promotions" class="text-decoration-none text-secondary d-block mb-1">» Ưu đãi & Combo</a>
                         <a href="?route=about" class="text-decoration-none text-secondary d-block mb-1">» Giới thiệu phòng chiếu</a>
                         <a href="?route=wallet" class="text-decoration-none text-secondary d-block mb-1">» Ví thành viên</a>
+                        <a href="?route=staff/login" class="text-decoration-none text-secondary d-block mb-1">» Cổng nhân viên rạp</a>
                     </div>
                 </div>
             </div>
