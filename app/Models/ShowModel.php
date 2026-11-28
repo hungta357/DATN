@@ -674,6 +674,20 @@ class ShowModel extends BaseModel
                 }
             }
 
+            // Nhả các ghế khác trong cùng suất chiếu mà user này vừa click chọn tạm trên sơ đồ nhưng đã bỏ tích (chưa nằm trong đơn pending nào)
+            $sqlReleaseUnselected = "
+                UPDATE show_seats ss
+                LEFT JOIN booking_details bd ON bd.show_seat_id = ss.id
+                LEFT JOIN bookings b ON b.id = bd.booking_id AND b.status = 'pending'
+                SET ss.status = 'available', ss.held_by_user_id = NULL, ss.hold_expires_at = NULL, ss.updated_at = NOW()
+                WHERE ss.show_id = ?
+                  AND ss.status = 'held'
+                  AND ss.held_by_user_id = ?
+                  AND ss.id NOT IN ({$placeholders})
+                  AND b.id IS NULL
+            ";
+            $this->db->prepare($sqlReleaseUnselected)->execute(array_merge([$showId, $userId], array_map('intval', $showSeatIds)));
+
             // Nếu chính user này đang giữ ghế trong một đơn pending cũ chưa thanh toán, chuyển đơn cũ đó sang expired để giải phóng show_seat_id
             $stmtOldPending = $this->db->prepare("
                 SELECT DISTINCT b.id
@@ -736,6 +750,157 @@ class ShowModel extends BaseModel
             $this->db->rollBack();
             throw $e;
         }
+    }
+
+    /**
+     * Khóa/nhả ghế tức thời (Realtime Seat Lock) khi người dùng click chọn ghế trên sơ đồ.
+     * Dùng SELECT ... FOR UPDATE trong transaction để đảm bảo nếu 2 người bấm cùng lúc,
+     * chỉ 1 người giữ được ghế, người còn lại sẽ nhận thông báo ghế vừa có người chọn.
+     */
+    public function toggleRealtimeSeatSelection(int $showId, int $showSeatId, int $userId, string $action = 'select', int $holdMinutes = 10): array
+    {
+        $this->releaseExpiredHeldSeats($showId);
+
+        $this->db->beginTransaction();
+        try {
+            $stmtShow = $this->db->prepare("
+                SELECT id FROM shows
+                WHERE id = :show_id AND status IN ('scheduled', 'selling') AND start_time > NOW()
+                FOR UPDATE
+            ");
+            $stmtShow->execute(['show_id' => $showId]);
+            if (!$stmtShow->fetchColumn()) {
+                throw new Exception('Suất chiếu không còn mở bán hoặc đã bắt đầu.');
+            }
+
+            $stmtSeat = $this->db->prepare("
+                SELECT ss.*, s.seat_code
+                FROM show_seats ss
+                INNER JOIN seats s ON s.id = ss.seat_id
+                WHERE ss.id = :ssid AND ss.show_id = :show_id
+                FOR UPDATE
+            ");
+            $stmtSeat->execute(['ssid' => $showSeatId, 'show_id' => $showId]);
+            $seat = $stmtSeat->fetch();
+            if (!$seat) {
+                throw new Exception('Ghế không tồn tại trong suất chiếu này.');
+            }
+
+            if ($action === 'release') {
+                // Chỉ nhả ghế nếu đang được giữ bởi chính user này và chưa khóa cứng trong một đơn pending đang chờ thanh toán
+                if ($seat['status'] === 'held' && (int) $seat['held_by_user_id'] === $userId) {
+                    $stmtInPending = $this->db->prepare("
+                        SELECT 1 FROM booking_details bd
+                        INNER JOIN bookings b ON b.id = bd.booking_id
+                        WHERE bd.show_seat_id = :ssid AND b.status = 'pending'
+                        LIMIT 1
+                    ");
+                    $stmtInPending->execute(['ssid' => $showSeatId]);
+                    if (!$stmtInPending->fetchColumn()) {
+                        $this->db->prepare("
+                            UPDATE show_seats
+                            SET status = 'available', held_by_user_id = NULL, hold_expires_at = NULL, updated_at = NOW()
+                            WHERE id = :ssid
+                        ")->execute(['ssid' => $showSeatId]);
+                    }
+                }
+                $this->db->commit();
+                return [
+                    'seat_id' => $showSeatId,
+                    'seat_code' => $seat['seat_code'],
+                    'action' => 'released',
+                ];
+            }
+
+            // Nếu action === 'select'
+            if ($seat['status'] === 'booked' || $seat['status'] === 'blocked') {
+                throw new Exception("Ghế {$seat['seat_code']} đã được đặt hoặc không khả dụng.");
+            }
+            if ($seat['status'] === 'held' && (int) $seat['held_by_user_id'] !== $userId) {
+                throw new Exception("Ghế {$seat['seat_code']} vừa được khách hàng khác chọn. Vui lòng chọn ghế khác!");
+            }
+
+            // Kiểm tra ghế có đang được chọn trong một nhóm đặt vé đang mở không
+            $stmtGroupTaken = $this->db->prepare("
+                SELECT 1 FROM group_seat_assignments ga
+                INNER JOIN group_bookings gb ON gb.id = ga.group_id
+                WHERE ga.show_seat_id = :ssid
+                  AND gb.status IN ('open', 'pending_payment')
+                  AND gb.expires_at > NOW()
+                LIMIT 1
+            ");
+            $stmtGroupTaken->execute(['ssid' => $showSeatId]);
+            if ($stmtGroupTaken->fetchColumn()) {
+                throw new Exception("Ghế {$seat['seat_code']} đang được chọn trong một nhóm đặt vé.");
+            }
+
+            $holdMinutes = max(1, min(30, $holdMinutes));
+            $this->db->prepare("
+                UPDATE show_seats
+                SET status = 'held',
+                    held_by_user_id = :uid,
+                    hold_expires_at = DATE_ADD(NOW(), INTERVAL {$holdMinutes} MINUTE),
+                    updated_at = NOW()
+                WHERE id = :ssid
+            ")->execute([
+                'uid' => $userId,
+                'ssid' => $showSeatId,
+            ]);
+
+            $this->db->commit();
+            return [
+                'seat_id' => $showSeatId,
+                'seat_code' => $seat['seat_code'],
+                'action' => 'selected',
+            ];
+        } catch (\Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Lấy trạng thái sơ đồ ghế thời gian thực để đồng bộ liên tục giữa các trình duyệt đang mở cùng suất chiếu
+     */
+    public function getRealtimeSeatStatuses(int $showId, int $currentUserId): array
+    {
+        $this->releaseExpiredHeldSeats($showId);
+
+        $stmt = $this->db->prepare("
+            SELECT ss.id, ss.status, ss.held_by_user_id, ss.hold_expires_at,
+                   GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), ss.hold_expires_at)) AS remaining_seconds,
+                   s.seat_code, st.name AS seat_type_name, ss.price,
+                   EXISTS(
+                       SELECT 1 FROM booking_details bd
+                       INNER JOIN bookings b ON b.id = bd.booking_id
+                       WHERE bd.show_seat_id = ss.id AND b.status = 'pending'
+                   ) AS in_pending_booking
+            FROM show_seats ss
+            INNER JOIN seats s ON s.id = ss.seat_id
+            INNER JOIN seat_types st ON st.id = s.seat_type_id
+            WHERE ss.show_id = :show_id
+            ORDER BY s.row_label ASC, s.seat_number ASC
+        ");
+        $stmt->execute(['show_id' => $showId]);
+        $rows = $stmt->fetchAll();
+
+        $result = [];
+        foreach ($rows as $r) {
+            $isMine = $r['status'] === 'held' && (int) $r['held_by_user_id'] === $currentUserId;
+            $result[] = [
+                'id' => (int) $r['id'],
+                'seat_code' => $r['seat_code'],
+                'seat_type_name' => $r['seat_type_name'],
+                'price' => (float) $r['price'],
+                'status' => $r['status'],
+                'is_mine' => $isMine,
+                'in_pending_booking' => (bool) $r['in_pending_booking'],
+                'remaining_seconds' => $r['status'] === 'held' ? (int) $r['remaining_seconds'] : 0,
+            ];
+        }
+        return $result;
     }
 }
 

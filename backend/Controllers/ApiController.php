@@ -135,6 +135,85 @@ class ApiController extends BaseController
     }
 
     /**
+     * GET ?route=api/seats/status&show_id=...
+     * Trả về trạng thái ghế thời gian thực của suất chiếu để đồng bộ giữa nhiều khách hàng cùng lúc
+     */
+    public function seatStatuses(): void
+    {
+        if (empty($_SESSION['user']['id'])) {
+            $this->json(['success' => false, 'message' => 'Vui lòng đăng nhập.'], 401);
+        }
+
+        $showId = (int) ($_GET['show_id'] ?? 0);
+        if ($showId <= 0) {
+            $this->json(['success' => false, 'message' => 'Suất chiếu không hợp lệ.'], 400);
+        }
+
+        try {
+            $showModel = new ShowModel();
+            $seats = $showModel->getRealtimeSeatStatuses($showId, (int) $_SESSION['user']['id']);
+            $this->json([
+                'success' => true,
+                'server_time' => date('H:i:s'),
+                'seats' => $seats,
+            ]);
+        } catch (\Throwable $e) {
+            $this->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+    }
+
+    /**
+     * POST ?route=api/seats/toggle
+     * Khóa tạm hoặc nhả ghế ngay khi người dùng click chọn trên sơ đồ ghế
+     */
+    public function toggleSeat(): void
+    {
+        if (empty($_SESSION['user']['id'])) {
+            $this->json(['success' => false, 'message' => 'Vui lòng đăng nhập.'], 401);
+        }
+
+        $input = json_decode(file_get_contents('php://input') ?: '', true);
+        if (!is_array($input)) {
+            $input = $_POST;
+        }
+
+        $showId = (int) ($input['show_id'] ?? 0);
+        $showSeatId = (int) ($input['show_seat_id'] ?? 0);
+        $action = in_array($input['action'] ?? '', ['select', 'release'], true) ? $input['action'] : 'select';
+
+        if ($showId <= 0 || $showSeatId <= 0) {
+            $this->json(['success' => false, 'message' => 'Thông tin ghế không hợp lệ.'], 400);
+        }
+
+        try {
+            $showModel = new ShowModel();
+            $result = $showModel->toggleRealtimeSeatSelection(
+                $showId,
+                $showSeatId,
+                (int) $_SESSION['user']['id'],
+                $action,
+                10
+            );
+            $seats = $showModel->getRealtimeSeatStatuses($showId, (int) $_SESSION['user']['id']);
+            $this->json([
+                'success' => true,
+                'result' => $result,
+                'server_time' => date('H:i:s'),
+                'seats' => $seats,
+            ]);
+        } catch (\Throwable $e) {
+            $showModel = new ShowModel();
+            $seats = $showId > 0 ? $showModel->getRealtimeSeatStatuses($showId, (int) $_SESSION['user']['id']) : [];
+            $this->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'server_time' => date('H:i:s'),
+                'seats' => $seats,
+            ], 409);
+        }
+    }
+
+    /**
      * GET ?route=frontend/js&file=...
      * Phục vụ các file React Component tách riêng trong thư mục frontend/react/
      */

@@ -15,9 +15,16 @@
             <!-- CỘT TRÁI: SƠ ĐỒ GHẾ PHONG CÁCH BETA CINEMAS -->
             <div class="col-lg-8">
                 <div class="card border-0 shadow-sm p-4 text-center bg-white rounded-4">
-                    <h5 class="oswald-font fw-bold text-uppercase mb-3" style="color: var(--beta-blue);">
-                        SƠ ĐỒ GHẾ — <?= htmlspecialchars(strtoupper($show['room_name'])) ?>
-                    </h5>
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                        <h5 class="oswald-font fw-bold text-uppercase mb-0" style="color: var(--beta-blue);">
+                            SƠ ĐỒ GHẾ — <?= htmlspecialchars(strtoupper($show['room_name'])) ?>
+                        </h5>
+                        <span class="badge bg-success-subtle text-success border border-success-subtle px-3 py-2" id="realtimeSyncBadge">
+                            <span class="spinner-grow spinner-grow-sm me-1" style="width:8px;height:8px;" role="status"></span>
+                            Đồng bộ ghế trực tuyến (<span id="lastSyncTimeText"><?= date('H:i:s') ?></span>)
+                        </span>
+                    </div>
+                    <div id="seatConflictAlert" class="alert alert-danger py-2 px-3 small text-start d-none mb-2"></div>
                     <div class="text-muted small text-uppercase fw-semibold mb-1">MÀN HÌNH CHIẾU (SCREEN)</div>
                     <div class="screen-bar"></div>
 
@@ -34,8 +41,8 @@
 
                     <?php if ($hasOwnHeldSeats): ?>
                         <div class="alert alert-info text-start">
-                            Bạn đang có ghế được giữ trong một đơn chờ thanh toán. Bạn có thể chọn lại các ghế đó bên dưới hoặc
-                            <a href="?route=booking/my" class="alert-link">Mở đơn đặt vé</a> để thanh toán đơn cũ.
+                            Bạn đang có ghế được giữ tạm thời. Bạn có thể tiếp tục chọn/bỏ chọn bên dưới hoặc
+                            <a href="?route=booking/my" class="alert-link">Mở đơn đặt vé</a> để thanh toán đơn đã tạo.
                         </div>
                     <?php endif; ?>
 
@@ -50,32 +57,45 @@
                                     $status = $seat['status'];
                                     $isOwnHeld = ($status === 'held' && (int) $seat['held_by_user_id'] === (int) $user['id']);
                                     $isSelectable = ($status === 'available') || $isOwnHeld;
+                                    $isCouple = stripos($seat['seat_type_name'], 'Couple') !== false;
+                                    $isVip = stripos($seat['seat_type_name'], 'VIP') !== false;
+
                                     $cssClass = 'seat-available';
                                     if (!$isSelectable) {
                                         $cssClass = ($status === 'held') ? 'seat-held' : 'seat-booked';
-                                    } elseif (stripos($seat['seat_type_name'], 'Couple') !== false) {
+                                    } elseif ($isCouple) {
                                         $cssClass = 'seat-couple';
-                                    } elseif (stripos($seat['seat_type_name'], 'VIP') !== false) {
+                                    } elseif ($isVip) {
                                         $cssClass = 'seat-vip';
                                     }
-                                    if (stripos($seat['seat_type_name'], 'Couple') !== false && !$isSelectable) {
+                                    if ($isCouple && !$isSelectable) {
                                         $cssClass .= ' seat-couple';
+                                    }
+                                    if ($isOwnHeld) {
+                                        $cssClass .= ' seat-selected';
                                     }
                                     $seatTitle = $seat['seat_code'] . ' (' . $seat['seat_type_name'] . ') - ' . number_format((float) $seat['price']) . 'đ';
                                     if ($isOwnHeld) {
-                                        $seatTitle .= ' - Đang được giữ bởi bạn (có thể chọn lại)';
+                                        $seatTitle .= ' - Đang được bạn chọn giữ';
+                                    } elseif ($status === 'held') {
+                                        $seatTitle .= ' - Đang được khách khác chọn';
+                                    } elseif ($status === 'booked') {
+                                        $seatTitle .= ' - Đã bán';
                                     }
                                     ?>
                                     <label class="seat-box <?= $cssClass ?>"
+                                           data-seat-box="<?= (int) $seat['id'] ?>"
+                                           data-seat-type="<?= htmlspecialchars($seat['seat_type_name']) ?>"
                                            title="<?= htmlspecialchars($seatTitle) ?>">
-                                        <?php if ($isSelectable): ?>
-                                            <input type="checkbox"
-                                                   name="show_seat_ids[]"
-                                                   value="<?= (int) $seat['id'] ?>"
-                                                   data-code="<?= htmlspecialchars($seat['seat_code']) ?>"
-                                                   data-price="<?= (float) $seat['price'] ?>"
-                                                   class="d-none seat-checkbox">
-                                        <?php endif; ?>
+                                        <input type="checkbox"
+                                               name="show_seat_ids[]"
+                                               value="<?= (int) $seat['id'] ?>"
+                                               data-code="<?= htmlspecialchars($seat['seat_code']) ?>"
+                                               data-price="<?= (float) $seat['price'] ?>"
+                                               data-type="<?= htmlspecialchars($seat['seat_type_name']) ?>"
+                                               class="d-none seat-checkbox"
+                                               <?= $isOwnHeld ? 'checked' : '' ?>
+                                               <?= !$isSelectable ? 'disabled' : '' ?>>
                                         <?= htmlspecialchars($seat['seat_code']) ?>
                                     </label>
                                 <?php endforeach; ?>
@@ -197,6 +217,8 @@
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     const bookingForm = document.getElementById('bookingForm');
+    const csrfToken = bookingForm ? (bookingForm.querySelector('input[name="_token"]')?.value || '') : '';
+    const showId = bookingForm ? parseInt(bookingForm.querySelector('input[name="show_id"]')?.value || '0', 10) : 0;
     const seatCheckboxes = document.querySelectorAll('.seat-checkbox');
     const concessionInputs = document.querySelectorAll('.concession-input');
     const selectedSeatList = document.getElementById('selectedSeatList');
@@ -208,20 +230,59 @@ document.addEventListener('DOMContentLoaded', function () {
     const couponFeedback = document.getElementById('couponFeedback');
     const discountRow = document.getElementById('discountRow');
     const discountAmountText = document.getElementById('discountAmountText');
+    const lastSyncTimeText = document.getElementById('lastSyncTimeText');
+    const seatConflictAlert = document.getElementById('seatConflictAlert');
 
     let currentDiscount = 0;
+    let isTogglingSeat = false;
+    let conflictTimer = null;
+
+    function showConflictAlert(message) {
+        if (!seatConflictAlert) return;
+        seatConflictAlert.innerHTML = '<i class="bi bi-exclamation-triangle-fill me-1"></i>' + message;
+        seatConflictAlert.classList.remove('d-none');
+        if (conflictTimer) clearTimeout(conflictTimer);
+        conflictTimer = setTimeout(() => {
+            seatConflictAlert.classList.add('d-none');
+        }, 5000);
+    }
+
+    function computeSeatCssClass(seatTypeName, isSelectable, status, isChecked) {
+        const typeStr = String(seatTypeName || '');
+        const isCouple = /couple/i.test(typeStr);
+        const isVip = /vip/i.test(typeStr);
+        let cls = 'seat-box ';
+
+        if (!isSelectable) {
+            cls += (status === 'held') ? 'seat-held' : 'seat-booked';
+            if (isCouple) cls += ' seat-couple';
+        } else {
+            if (isCouple) cls += 'seat-couple';
+            else if (isVip) cls += 'seat-vip';
+            else cls += 'seat-available';
+
+            if (isChecked) {
+                cls += ' seat-selected';
+            }
+        }
+        return cls;
+    }
 
     function getOrderBeforeDiscount() {
         let seatSum = 0;
         let codes = [];
         seatCheckboxes.forEach(cb => {
             const label = cb.closest('.seat-box');
+            const seatType = cb.dataset.type || label?.dataset.seatType || 'Standard';
+            if (cb.disabled) {
+                cb.checked = false;
+            }
             if (cb.checked) {
-                label.classList.add('seat-selected');
+                label?.classList.add('seat-selected');
                 codes.push(cb.dataset.code);
                 seatSum += parseFloat(cb.dataset.price || 0);
             } else {
-                label.classList.remove('seat-selected');
+                label?.classList.remove('seat-selected');
             }
         });
 
@@ -254,6 +315,111 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         grandTotalText.textContent = finalTotal.toLocaleString('vi-VN') + 'đ';
+    }
+
+    // Áp dụng dữ liệu đồng bộ ghế thời gian thực từ Server lên giao diện
+    function applyRealtimeSeats(seats, serverTime) {
+        if (lastSyncTimeText && serverTime) {
+            lastSyncTimeText.textContent = serverTime;
+        }
+        if (!Array.isArray(seats)) return;
+
+        let lostSeats = [];
+        seats.forEach(seat => {
+            const label = document.querySelector(`[data-seat-box="${seat.id}"]`);
+            if (!label) return;
+            const cb = label.querySelector('.seat-checkbox');
+            if (!cb) return;
+
+            const isSelectable = (seat.status === 'available') || (seat.status === 'held' && seat.is_mine);
+
+            // Nếu người dùng đang chọn ghế này trên màn hình nhưng người khác vừa nhanh tay đặt/giữ mất
+            if (cb.checked && !isSelectable) {
+                cb.checked = false;
+                lostSeats.push(seat.seat_code);
+            }
+
+            cb.disabled = !isSelectable;
+            label.className = computeSeatCssClass(seat.seat_type_name, isSelectable, seat.status, cb.checked);
+
+            let titleText = `${seat.seat_code} (${seat.seat_type_name}) - ${Number(seat.price).toLocaleString('vi-VN')}đ`;
+            if (seat.status === 'held' && seat.is_mine) {
+                titleText += ' - Đang được bạn chọn giữ';
+            } else if (seat.status === 'held') {
+                titleText += ' - Đang được khách khác chọn';
+            } else if (seat.status === 'booked') {
+                titleText += ' - Đã bán';
+            }
+            label.title = titleText;
+        });
+
+        if (lostSeats.length > 0) {
+            showConflictAlert(`Ghế <strong>${lostSeats.join(', ')}</strong> vừa được khách hàng khác đặt hoặc giữ chỗ!`);
+        }
+
+        recalc();
+    }
+
+    // Gửi yêu cầu khóa/nhả ghế tức thời ngay khi người dùng click chọn ghế
+    function toggleSeatOnServer(cb) {
+        if (!showId) return;
+        const seatId = parseInt(cb.value, 10);
+        const action = cb.checked ? 'select' : 'release';
+        isTogglingSeat = true;
+
+        fetch('?route=api/seats/toggle', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-TOKEN': csrfToken
+            },
+            body: JSON.stringify({
+                _token: csrfToken,
+                show_id: showId,
+                show_seat_id: seatId,
+                action: action
+            })
+        })
+            .then(res => res.json())
+            .then(json => {
+                if (!json.success) {
+                    cb.checked = false;
+                    showConflictAlert(json.message || `Ghế ${cb.dataset.code} vừa có người chọn.`);
+                }
+                if (json.seats) {
+                    applyRealtimeSeats(json.seats, json.server_time);
+                } else {
+                    recalc();
+                }
+            })
+            .catch(() => {
+                recalc();
+            })
+            .finally(() => {
+                isTogglingSeat = false;
+            });
+    }
+
+    // Tự động đồng bộ trạng thái ghế mỗi 2 giây
+    function pollSeatStatuses() {
+        if (!showId || isTogglingSeat || document.hidden) return;
+        fetch(`?route=api/seats/status&show_id=${showId}`, {
+            headers: { 'Cache-Control': 'no-cache' }
+        })
+            .then(res => res.json())
+            .then(json => {
+                if (json && json.success && Array.isArray(json.seats)) {
+                    applyRealtimeSeats(json.seats, json.server_time);
+                }
+            })
+            .catch(() => {});
+    }
+
+    if (showId > 0) {
+        setInterval(pollSeatStatuses, 2000);
+        document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) pollSeatStatuses();
+        });
     }
 
     if (btnCheckCoupon && couponCodeInput) {
@@ -307,7 +473,17 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    seatCheckboxes.forEach(cb => cb.addEventListener('change', recalc));
+    seatCheckboxes.forEach(cb => {
+        cb.addEventListener('change', function () {
+            if (cb.disabled) {
+                cb.checked = false;
+                return;
+            }
+            recalc();
+            toggleSeatOnServer(cb);
+        });
+    });
     concessionInputs.forEach(inp => inp.addEventListener('input', recalc));
+    recalc();
 });
 </script>

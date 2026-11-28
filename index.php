@@ -273,6 +273,12 @@ switch ($route) {
     case 'api/coupon/check':
         (new ApiController())->checkCoupon();
         break;
+    case 'api/seats/status':
+        (new ApiController())->seatStatuses();
+        break;
+    case 'api/seats/toggle':
+        (new ApiController())->toggleSeat();
+        break;
     case 'api/admin/stats':
         (new ApiController())->adminStats();
         break;
