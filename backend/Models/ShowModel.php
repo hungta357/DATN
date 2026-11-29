@@ -15,6 +15,29 @@ use Exception;
 class ShowModel extends BaseModel
 {
     protected string $table = 'shows';
+    private static bool $seatTokenColumnEnsured = false;
+
+    public function __construct()
+    {
+        parent::__construct();
+        $this->ensureSeatTokenColumn();
+    }
+
+    private function ensureSeatTokenColumn(): void
+    {
+        if (self::$seatTokenColumnEnsured) {
+            return;
+        }
+        self::$seatTokenColumnEnsured = true;
+        try {
+            $stmt = $this->db->query("SHOW COLUMNS FROM show_seats LIKE 'held_by_token'");
+            if ($stmt->rowCount() === 0) {
+                $this->db->exec("ALTER TABLE show_seats ADD COLUMN held_by_token VARCHAR(64) NULL AFTER held_by_user_id");
+            }
+        } catch (\Throwable $e) {
+            // Bỏ qua nếu chưa có bảng
+        }
+    }
 
     public function getShowsByMovie(int $movieId): array
     {
@@ -571,7 +594,7 @@ class ShowModel extends BaseModel
             }
 
             $sql = "UPDATE show_seats
-                    SET status = 'available', held_by_user_id = NULL, hold_expires_at = NULL, updated_at = NOW()
+                    SET status = 'available', held_by_user_id = NULL, held_by_token = NULL, hold_expires_at = NULL, updated_at = NOW()
                     WHERE status = 'held' AND hold_expires_at IS NOT NULL AND hold_expires_at <= NOW()";
             $params = [];
             if ($showId !== null) {
@@ -613,8 +636,9 @@ class ShowModel extends BaseModel
      * Nghiệp vụ #2: Khi giữ ghế, dùng DB transaction + SELECT ... FOR UPDATE,
      * chỉ giữ nếu status='available' (hoặc đang được giữ bởi chính user đó); đặt hold_expires_at.
      */
-    public function holdSeats(int $showId, array $showSeatIds, int $userId, int $holdMinutes = 10): array
+    public function holdSeats(int $showId, array $showSeatIds, int $userId, int $holdMinutes = 10, string $clientToken = ''): array
     {
+        $clientToken = substr(trim($clientToken), 0, 64);
         $showSeatIds = array_values(array_unique(array_filter(
             array_map(
                 static function ($seatId): int {
@@ -668,18 +692,25 @@ class ShowModel extends BaseModel
 
             foreach ($seats as $seat) {
                 $isAvailable = $seat['status'] === 'available';
-                $isHeldBySameUser = $seat['status'] === 'held' && (int) $seat['held_by_user_id'] === $userId;
-                if (!$isAvailable && !$isHeldBySameUser) {
+                $isHeldBySameSession = false;
+                if ($seat['status'] === 'held') {
+                    if ($clientToken !== '' && !empty($seat['held_by_token'])) {
+                        $isHeldBySameSession = ($seat['held_by_token'] === $clientToken);
+                    } else {
+                        $isHeldBySameSession = ((int) $seat['held_by_user_id'] === $userId);
+                    }
+                }
+                if (!$isAvailable && !$isHeldBySameSession) {
                     throw new Exception("Ghế {$seat['seat_code']} đã có người chọn hoặc không còn trống.");
                 }
             }
 
-            // Nhả các ghế khác trong cùng suất chiếu mà user này vừa click chọn tạm trên sơ đồ nhưng đã bỏ tích (chưa nằm trong đơn pending nào)
+            // Nhả các ghế khác trong cùng suất chiếu mà user/tab này vừa click chọn tạm trên sơ đồ nhưng đã bỏ tích (chưa nằm trong đơn pending nào)
             $sqlReleaseUnselected = "
                 UPDATE show_seats ss
                 LEFT JOIN booking_details bd ON bd.show_seat_id = ss.id
                 LEFT JOIN bookings b ON b.id = bd.booking_id AND b.status = 'pending'
-                SET ss.status = 'available', ss.held_by_user_id = NULL, ss.hold_expires_at = NULL, ss.updated_at = NOW()
+                SET ss.status = 'available', ss.held_by_user_id = NULL, ss.held_by_token = NULL, ss.hold_expires_at = NULL, ss.updated_at = NOW()
                 WHERE ss.show_id = ?
                   AND ss.status = 'held'
                   AND ss.held_by_user_id = ?
@@ -736,11 +767,12 @@ class ShowModel extends BaseModel
             $sqlUpdate = "UPDATE show_seats
                           SET status = 'held',
                               held_by_user_id = ?,
+                              held_by_token = ?,
                               hold_expires_at = DATE_ADD(NOW(), INTERVAL {$holdMinutes} MINUTE),
                               updated_at = NOW()
                           WHERE show_id = ? AND id IN ({$placeholders})";
 
-            $updateParams = array_merge([$userId, $showId], array_map('intval', $showSeatIds));
+            $updateParams = array_merge([$userId, $clientToken !== '' ? $clientToken : null, $showId], array_map('intval', $showSeatIds));
             $stmtUpdate = $this->db->prepare($sqlUpdate);
             $stmtUpdate->execute($updateParams);
 
@@ -754,12 +786,19 @@ class ShowModel extends BaseModel
 
     /**
      * Khóa/nhả ghế tức thời (Realtime Seat Lock) khi người dùng click chọn ghế trên sơ đồ.
-     * Dùng SELECT ... FOR UPDATE trong transaction để đảm bảo nếu 2 người bấm cùng lúc,
-     * chỉ 1 người giữ được ghế, người còn lại sẽ nhận thông báo ghế vừa có người chọn.
+     * Hỗ trợ cả clientToken riêng cho từng tab trình duyệt để khi test trên 2 tab (kể cả cùng 1 tài khoản)
+     * vẫn thấy ghế bị khóa thời gian thực ở tab còn lại.
      */
-    public function toggleRealtimeSeatSelection(int $showId, int $showSeatId, int $userId, string $action = 'select', int $holdMinutes = 10): array
-    {
+    public function toggleRealtimeSeatSelection(
+        int $showId,
+        int $showSeatId,
+        int $userId,
+        string $action = 'select',
+        int $holdMinutes = 10,
+        string $clientToken = ''
+    ): array {
         $this->releaseExpiredHeldSeats($showId);
+        $clientToken = substr(trim($clientToken), 0, 64);
 
         $this->db->beginTransaction();
         try {
@@ -786,9 +825,17 @@ class ShowModel extends BaseModel
                 throw new Exception('Ghế không tồn tại trong suất chiếu này.');
             }
 
+            $isSameHolder = false;
+            if ($seat['status'] === 'held') {
+                if ($clientToken !== '' && !empty($seat['held_by_token'])) {
+                    $isSameHolder = ($seat['held_by_token'] === $clientToken);
+                } else {
+                    $isSameHolder = ((int) $seat['held_by_user_id'] === $userId);
+                }
+            }
+
             if ($action === 'release') {
-                // Chỉ nhả ghế nếu đang được giữ bởi chính user này và chưa khóa cứng trong một đơn pending đang chờ thanh toán
-                if ($seat['status'] === 'held' && (int) $seat['held_by_user_id'] === $userId) {
+                if ($seat['status'] === 'held' && $isSameHolder) {
                     $stmtInPending = $this->db->prepare("
                         SELECT 1 FROM booking_details bd
                         INNER JOIN bookings b ON b.id = bd.booking_id
@@ -799,7 +846,7 @@ class ShowModel extends BaseModel
                     if (!$stmtInPending->fetchColumn()) {
                         $this->db->prepare("
                             UPDATE show_seats
-                            SET status = 'available', held_by_user_id = NULL, hold_expires_at = NULL, updated_at = NOW()
+                            SET status = 'available', held_by_user_id = NULL, held_by_token = NULL, hold_expires_at = NULL, updated_at = NOW()
                             WHERE id = :ssid
                         ")->execute(['ssid' => $showSeatId]);
                     }
@@ -816,22 +863,26 @@ class ShowModel extends BaseModel
             if ($seat['status'] === 'booked' || $seat['status'] === 'blocked') {
                 throw new Exception("Ghế {$seat['seat_code']} đã được đặt hoặc không khả dụng.");
             }
-            if ($seat['status'] === 'held' && (int) $seat['held_by_user_id'] !== $userId) {
-                throw new Exception("Ghế {$seat['seat_code']} vừa được khách hàng khác chọn. Vui lòng chọn ghế khác!");
+            if ($seat['status'] === 'held' && !$isSameHolder) {
+                throw new Exception("Ghế {$seat['seat_code']} vừa được người khác chọn. Vui lòng chọn ghế khác!");
             }
 
             // Kiểm tra ghế có đang được chọn trong một nhóm đặt vé đang mở không
-            $stmtGroupTaken = $this->db->prepare("
-                SELECT 1 FROM group_seat_assignments ga
-                INNER JOIN group_bookings gb ON gb.id = ga.group_id
-                WHERE ga.show_seat_id = :ssid
-                  AND gb.status IN ('open', 'pending_payment')
-                  AND gb.expires_at > NOW()
-                LIMIT 1
-            ");
-            $stmtGroupTaken->execute(['ssid' => $showSeatId]);
-            if ($stmtGroupTaken->fetchColumn()) {
-                throw new Exception("Ghế {$seat['seat_code']} đang được chọn trong một nhóm đặt vé.");
+            try {
+                $stmtGroupTaken = $this->db->prepare("
+                    SELECT 1 FROM group_seat_assignments ga
+                    INNER JOIN group_bookings gb ON gb.id = ga.group_id
+                    WHERE ga.show_seat_id = :ssid
+                      AND gb.status IN ('open', 'pending_payment')
+                      AND gb.expires_at > NOW()
+                    LIMIT 1
+                ");
+                $stmtGroupTaken->execute(['ssid' => $showSeatId]);
+                if ($stmtGroupTaken->fetchColumn()) {
+                    throw new Exception("Ghế {$seat['seat_code']} đang được chọn trong một nhóm đặt vé.");
+                }
+            } catch (\PDOException $e) {
+                // Bỏ qua nếu bảng group_bookings chưa được tạo
             }
 
             $holdMinutes = max(1, min(30, $holdMinutes));
@@ -839,11 +890,13 @@ class ShowModel extends BaseModel
                 UPDATE show_seats
                 SET status = 'held',
                     held_by_user_id = :uid,
+                    held_by_token = :token,
                     hold_expires_at = DATE_ADD(NOW(), INTERVAL {$holdMinutes} MINUTE),
                     updated_at = NOW()
                 WHERE id = :ssid
             ")->execute([
                 'uid' => $userId,
+                'token' => $clientToken !== '' ? $clientToken : null,
                 'ssid' => $showSeatId,
             ]);
 
@@ -862,14 +915,15 @@ class ShowModel extends BaseModel
     }
 
     /**
-     * Lấy trạng thái sơ đồ ghế thời gian thực để đồng bộ liên tục giữa các trình duyệt đang mở cùng suất chiếu
+     * Lấy trạng thái sơ đồ ghế thời gian thực để đồng bộ liên tục giữa các trình duyệt/tab đang mở cùng suất chiếu
      */
-    public function getRealtimeSeatStatuses(int $showId, int $currentUserId): array
+    public function getRealtimeSeatStatuses(int $showId, int $currentUserId, string $clientToken = ''): array
     {
         $this->releaseExpiredHeldSeats($showId);
+        $clientToken = substr(trim($clientToken), 0, 64);
 
         $stmt = $this->db->prepare("
-            SELECT ss.id, ss.status, ss.held_by_user_id, ss.hold_expires_at,
+            SELECT ss.id, ss.status, ss.held_by_user_id, ss.held_by_token, ss.hold_expires_at,
                    GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), ss.hold_expires_at)) AS remaining_seconds,
                    s.seat_code, st.name AS seat_type_name, ss.price,
                    EXISTS(
@@ -888,7 +942,14 @@ class ShowModel extends BaseModel
 
         $result = [];
         foreach ($rows as $r) {
-            $isMine = $r['status'] === 'held' && (int) $r['held_by_user_id'] === $currentUserId;
+            $isMine = false;
+            if ($r['status'] === 'held') {
+                if ($clientToken !== '' && !empty($r['held_by_token'])) {
+                    $isMine = ($r['held_by_token'] === $clientToken);
+                } elseif (empty($r['held_by_token'])) {
+                    $isMine = ((int) $r['held_by_user_id'] === $currentUserId);
+                }
+            }
             $result[] = [
                 'id' => (int) $r['id'],
                 'seat_code' => $r['seat_code'],

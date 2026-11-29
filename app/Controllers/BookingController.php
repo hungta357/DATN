@@ -69,8 +69,10 @@ class BookingController extends BaseController
         $concessions = is_array($concessions) ? $concessions : [];
         $couponInput = $_POST['coupon_code'] ?? '';
         $noteInput = $_POST['note'] ?? '';
+        $clientTokenInput = $_POST['client_token'] ?? '';
         $couponCode = is_string($couponInput) ? trim($couponInput) : '';
         $note = is_string($noteInput) ? trim($noteInput) : '';
+        $clientToken = is_string($clientTokenInput) ? trim($clientTokenInput) : '';
 
         try {
             $bookingModel = new BookingModel();
@@ -80,7 +82,8 @@ class BookingController extends BaseController
                 $showSeatIds,
                 $concessions,
                 $couponCode ?: null,
-                $note ?: null
+                $note ?: null,
+                $clientToken
             );
 
             $this->setFlash('success', 'Đã giữ ghế trong 10 phút! Vui lòng hoàn tất thanh toán.');

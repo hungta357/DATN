@@ -24,11 +24,12 @@ class BookingModel extends BaseModel
         array $showSeatIds,
         array $concessionItems = [],
         ?string $couponCode = null,
-        ?string $note = null
+        ?string $note = null,
+        string $clientToken = ''
     ): array {
         $showModel = new ShowModel();
         // Bước 1: Giữ ghế bằng SELECT ... FOR UPDATE
-        $heldSeats = $showModel->holdSeats($showId, $showSeatIds, $userId, 10);
+        $heldSeats = $showModel->holdSeats($showId, $showSeatIds, $userId, 10, $clientToken);
 
         $this->db->beginTransaction();
         try {
@@ -320,7 +321,7 @@ class BookingModel extends BaseModel
             // 3. Cập nhật trạng thái show_seats -> booked và tạo vé (tickets) cho từng ghế
             $stmtUpdateSeat = $this->db->prepare("
                 UPDATE show_seats
-                SET status = 'booked', held_by_user_id = NULL, hold_expires_at = NULL, updated_at = NOW()
+                SET status = 'booked', held_by_user_id = NULL, held_by_token = NULL, hold_expires_at = NULL, updated_at = NOW()
                 WHERE id = :ssid AND status = 'held' AND held_by_user_id = :user_id
             ");
             $stmtTicket = $this->db->prepare("

@@ -10,6 +10,7 @@
     <form method="POST" action="?route=booking/create" id="bookingForm">
 <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
         <input type="hidden" name="show_id" value="<?= (int) $show['id'] ?>">
+        <input type="hidden" name="client_token" id="clientTokenInput" value="">
 
         <div class="row g-4">
             <!-- CỘT TRÁI: SƠ ĐỒ GHẾ PHONG CÁCH BETA CINEMAS -->
@@ -49,7 +50,7 @@
                                 <?php foreach ($seatsInRow as $seat): ?>
                                     <?php
                                     $status = $seat['status'];
-                                    $isOwnHeld = ($status === 'held' && (int) $seat['held_by_user_id'] === (int) $user['id']);
+                                    $isOwnHeld = ($status === 'held' && (int) $seat['held_by_user_id'] === (int) $user['id'] && empty($seat['held_by_token']));
                                     $isSelectable = ($status === 'available') || $isOwnHeld;
                                     $isCouple = stripos($seat['seat_type_name'], 'Couple') !== false;
                                     $isVip = stripos($seat['seat_type_name'], 'VIP') !== false;
@@ -72,7 +73,7 @@
                                     if ($isOwnHeld) {
                                         $seatTitle .= ' - Đang được bạn chọn giữ';
                                     } elseif ($status === 'held') {
-                                        $seatTitle .= ' - Đang được khách khác chọn';
+                                        $seatTitle .= ' - Đang được người khác chọn';
                                     } elseif ($status === 'booked') {
                                         $seatTitle .= ' - Đã bán';
                                     }
@@ -231,6 +232,18 @@ document.addEventListener('DOMContentLoaded', function () {
     let isTogglingSeat = false;
     let conflictTimer = null;
 
+    // Sinh mã định danh riêng cho từng tab trình duyệt (lưu trong sessionStorage của riêng tab đó)
+    // Nhờ đó kể cả khi mở 2 tab cùng 1 tài khoản hoặc 2 trình duyệt khác nhau, ghế chọn ở Tab 1 sẽ khóa ngay ở Tab 2
+    let clientToken = sessionStorage.getItem('cinenow_seat_tab_token');
+    if (!clientToken) {
+        clientToken = 'tab_' + Date.now() + '_' + Math.random().toString(36).substring(2, 11);
+        sessionStorage.setItem('cinenow_seat_tab_token', clientToken);
+    }
+    const clientTokenInput = document.getElementById('clientTokenInput');
+    if (clientTokenInput) {
+        clientTokenInput.value = clientToken;
+    }
+
     function showConflictAlert(message) {
         if (!seatConflictAlert) return;
         seatConflictAlert.innerHTML = '<i class="bi bi-exclamation-triangle-fill me-1"></i>' + message;
@@ -327,10 +340,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
             const isSelectable = (seat.status === 'available') || (seat.status === 'held' && seat.is_mine);
 
-            // Nếu người dùng đang chọn ghế này trên màn hình nhưng người khác vừa nhanh tay đặt/giữ mất
+            // Nếu tab hiện tại đang tích chọn ghế này nhưng người khác vừa nhanh tay đặt/giữ mất
             if (cb.checked && !isSelectable) {
                 cb.checked = false;
                 lostSeats.push(seat.seat_code);
+            } else if (!cb.checked && seat.status === 'held' && seat.is_mine) {
+                cb.checked = true;
             }
 
             cb.disabled = !isSelectable;
@@ -340,7 +355,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (seat.status === 'held' && seat.is_mine) {
                 titleText += ' - Đang được bạn chọn giữ';
             } else if (seat.status === 'held') {
-                titleText += ' - Đang được khách khác chọn';
+                titleText += ' - Đang được người khác chọn';
             } else if (seat.status === 'booked') {
                 titleText += ' - Đã bán';
             }
@@ -348,7 +363,7 @@ document.addEventListener('DOMContentLoaded', function () {
         });
 
         if (lostSeats.length > 0) {
-            showConflictAlert(`Ghế <strong>${lostSeats.join(', ')}</strong> vừa được khách hàng khác đặt hoặc giữ chỗ!`);
+            showConflictAlert(`Ghế <strong>${lostSeats.join(', ')}</strong> vừa được người khác chọn hoặc đặt chỗ!`);
         }
 
         recalc();
@@ -361,7 +376,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const action = cb.checked ? 'select' : 'release';
         isTogglingSeat = true;
 
-        fetch('?route=api/seats/toggle', {
+        fetch('?route=api/seats/toggle&_t=' + Date.now(), {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -371,7 +386,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 _token: csrfToken,
                 show_id: showId,
                 show_seat_id: seatId,
-                action: action
+                action: action,
+                client_token: clientToken
             })
         })
             .then(res => res.json())
@@ -394,11 +410,11 @@ document.addEventListener('DOMContentLoaded', function () {
             });
     }
 
-    // Tự động đồng bộ trạng thái ghế mỗi 2 giây
+    // Tự động đồng bộ trạng thái ghế liên tục mỗi 1.5 giây (kể cả khi đặt 2 cửa sổ cạnh nhau)
     function pollSeatStatuses() {
-        if (!showId || isTogglingSeat || document.hidden) return;
-        fetch(`?route=api/seats/status&show_id=${showId}`, {
-            headers: { 'Cache-Control': 'no-cache' }
+        if (!showId || isTogglingSeat) return;
+        fetch(`?route=api/seats/status&show_id=${showId}&client_token=${encodeURIComponent(clientToken)}&_t=${Date.now()}`, {
+            cache: 'no-store'
         })
             .then(res => res.json())
             .then(json => {
@@ -410,7 +426,9 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     if (showId > 0) {
-        setInterval(pollSeatStatuses, 2000);
+        pollSeatStatuses();
+        setInterval(pollSeatStatuses, 1500);
+        window.addEventListener('focus', pollSeatStatuses);
         document.addEventListener('visibilitychange', function () {
             if (!document.hidden) pollSeatStatuses();
         });

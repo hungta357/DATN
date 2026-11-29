@@ -135,23 +135,30 @@ class ApiController extends BaseController
     }
 
     /**
-     * GET ?route=api/seats/status&show_id=...
-     * Trả về trạng thái ghế thời gian thực của suất chiếu để đồng bộ giữa nhiều khách hàng cùng lúc
+     * GET ?route=api/seats/status&show_id=...&client_token=...
+     * Trả về trạng thái ghế thời gian thực của suất chiếu để đồng bộ giữa nhiều khách hàng / nhiều tab cùng lúc
      */
     public function seatStatuses(): void
     {
         if (empty($_SESSION['user']['id'])) {
             $this->json(['success' => false, 'message' => 'Vui lòng đăng nhập.'], 401);
         }
+        $currentUserId = (int) $_SESSION['user']['id'];
+        // Đóng khóa ghi session sớm để nhiều tab/cửa sổ cùng polling không bị block chờ nhau
+        session_write_close();
 
         $showId = (int) ($_GET['show_id'] ?? 0);
+        $clientToken = is_string($_GET['client_token'] ?? null) ? trim($_GET['client_token']) : '';
         if ($showId <= 0) {
             $this->json(['success' => false, 'message' => 'Suất chiếu không hợp lệ.'], 400);
         }
 
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+        header('Pragma: no-cache');
+
         try {
             $showModel = new ShowModel();
-            $seats = $showModel->getRealtimeSeatStatuses($showId, (int) $_SESSION['user']['id']);
+            $seats = $showModel->getRealtimeSeatStatuses($showId, $currentUserId, $clientToken);
             $this->json([
                 'success' => true,
                 'server_time' => date('H:i:s'),
@@ -171,6 +178,8 @@ class ApiController extends BaseController
         if (empty($_SESSION['user']['id'])) {
             $this->json(['success' => false, 'message' => 'Vui lòng đăng nhập.'], 401);
         }
+        $currentUserId = (int) $_SESSION['user']['id'];
+        session_write_close();
 
         $input = json_decode(file_get_contents('php://input') ?: '', true);
         if (!is_array($input)) {
@@ -180,21 +189,25 @@ class ApiController extends BaseController
         $showId = (int) ($input['show_id'] ?? 0);
         $showSeatId = (int) ($input['show_seat_id'] ?? 0);
         $action = in_array($input['action'] ?? '', ['select', 'release'], true) ? $input['action'] : 'select';
+        $clientToken = is_string($input['client_token'] ?? null) ? trim($input['client_token']) : '';
 
         if ($showId <= 0 || $showSeatId <= 0) {
             $this->json(['success' => false, 'message' => 'Thông tin ghế không hợp lệ.'], 400);
         }
+
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 
         try {
             $showModel = new ShowModel();
             $result = $showModel->toggleRealtimeSeatSelection(
                 $showId,
                 $showSeatId,
-                (int) $_SESSION['user']['id'],
+                $currentUserId,
                 $action,
-                10
+                10,
+                $clientToken
             );
-            $seats = $showModel->getRealtimeSeatStatuses($showId, (int) $_SESSION['user']['id']);
+            $seats = $showModel->getRealtimeSeatStatuses($showId, $currentUserId, $clientToken);
             $this->json([
                 'success' => true,
                 'result' => $result,
@@ -203,7 +216,7 @@ class ApiController extends BaseController
             ]);
         } catch (\Throwable $e) {
             $showModel = new ShowModel();
-            $seats = $showId > 0 ? $showModel->getRealtimeSeatStatuses($showId, (int) $_SESSION['user']['id']) : [];
+            $seats = $showId > 0 ? $showModel->getRealtimeSeatStatuses($showId, $currentUserId, $clientToken) : [];
             $this->json([
                 'success' => false,
                 'message' => $e->getMessage(),

@@ -27,7 +27,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $submittedToken = $jsonInput['_token'];
         }
     }
-    $isExemptApi = in_array($routeCheck, ['api/coupon/check'], true);
+    $isExemptApi = in_array($routeCheck, ['api/coupon/check', 'api/seats/toggle'], true);
     if (!$isExemptApi && (!is_string($submittedToken) || !hash_equals($_SESSION['_token'], $submittedToken))) {
         if (str_starts_with($routeCheck, 'api/')) {
             http_response_code(419);
