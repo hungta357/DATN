@@ -188,12 +188,15 @@ class ShowModel extends BaseModel
             }
 
             $stmtOverlap = $this->db->prepare("
-                SELECT id
-                FROM shows
-                WHERE room_id = :room_id
-                  AND status <> 'cancelled'
-                  AND start_time < :end_time
-                  AND end_time > :start_time
+                SELECT sh.id, sh.start_time, sh.end_time, m.title, m.title_vi, r.name AS room_name
+                FROM shows sh
+                INNER JOIN movies m ON m.id = sh.movie_id
+                INNER JOIN rooms r ON r.id = sh.room_id
+                WHERE sh.room_id = :room_id
+                  AND sh.status <> 'cancelled'
+                  AND sh.start_time < :end_time
+                  AND sh.end_time > :start_time
+                ORDER BY sh.start_time ASC
                 LIMIT 1
                 FOR UPDATE
             ");
@@ -202,8 +205,11 @@ class ShowModel extends BaseModel
                 'start_time' => $startTime,
                 'end_time' => $endTime,
             ]);
-            if ($stmtOverlap->fetchColumn()) {
-                throw new Exception('Phòng chiếu đã có suất khác trong khoảng thời gian này.');
+            $conflict = $stmtOverlap->fetch();
+            if ($conflict) {
+                $conflictMovie = $conflict['title_vi'] ?: $conflict['title'];
+                $conflictWindow = date('H:i', strtotime($conflict['start_time'])) . ' - ' . date('H:i d/m/Y', strtotime($conflict['end_time']));
+                throw new Exception("Trùng lịch chiếu! {$conflict['room_name']} đã có suất chiếu phim \"{$conflictMovie}\" (#{$conflict['id']}) trong khung giờ {$conflictWindow}.");
             }
 
             $showId = $this->create([
@@ -296,13 +302,16 @@ class ShowModel extends BaseModel
 
             if ($status !== 'cancelled') {
                 $stmtOverlap = $this->db->prepare("
-                    SELECT id
-                    FROM shows
-                    WHERE room_id = :room_id
-                      AND id <> :show_id
-                      AND status <> 'cancelled'
-                      AND start_time < :end_time
-                      AND end_time > :start_time
+                    SELECT sh.id, sh.start_time, sh.end_time, m.title, m.title_vi, r.name AS room_name
+                    FROM shows sh
+                    INNER JOIN movies m ON m.id = sh.movie_id
+                    INNER JOIN rooms r ON r.id = sh.room_id
+                    WHERE sh.room_id = :room_id
+                      AND sh.id <> :show_id
+                      AND sh.status <> 'cancelled'
+                      AND sh.start_time < :end_time
+                      AND sh.end_time > :start_time
+                    ORDER BY sh.start_time ASC
                     LIMIT 1
                     FOR UPDATE
                 ");
@@ -312,8 +321,11 @@ class ShowModel extends BaseModel
                     'start_time' => $startTime,
                     'end_time' => $endTime,
                 ]);
-                if ($stmtOverlap->fetchColumn()) {
-                    throw new Exception('Phòng chiếu đã có suất khác trùng trong khoảng thời gian này.');
+                $conflict = $stmtOverlap->fetch();
+                if ($conflict) {
+                    $conflictMovie = $conflict['title_vi'] ?: $conflict['title'];
+                    $conflictWindow = date('H:i', strtotime($conflict['start_time'])) . ' - ' . date('H:i d/m/Y', strtotime($conflict['end_time']));
+                    throw new Exception("Trùng lịch chiếu! {$conflict['room_name']} đã có suất chiếu phim \"{$conflictMovie}\" (#{$conflict['id']}) trong khung giờ {$conflictWindow}.");
                 }
             }
 

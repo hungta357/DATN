@@ -558,16 +558,16 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                         <?php endif; ?>
                     </div>
                     <div class="card-body">
-                        <form method="POST" action="?route=<?= $editingShow ? 'admin/show/update' : 'admin/show/save' ?>">
+                        <form method="POST" action="?route=<?= $editingShow ? 'admin/show/update' : 'admin/show/save' ?>" id="adminShowForm">
                             <input type="hidden" name="_token" value="<?= $csrfToken ?>">
                             <?php if ($editingShow): ?>
                                 <input type="hidden" name="show_id" value="<?= (int) $editingShow['id'] ?>">
                             <?php endif; ?>
                             <div class="mb-2">
                                 <label class="form-label small">Chọn Phim *</label>
-                                <select name="movie_id" class="form-select form-select-sm" required>
+                                <select name="movie_id" id="adminShowMovieSelect" class="form-select form-select-sm" required>
                                     <?php foreach ($movies as $m): ?>
-                                        <option value="<?= (int) $m['id'] ?>" <?= ((int) ($editingShow['movie_id'] ?? 0) === (int) $m['id']) ? 'selected' : '' ?>>
+                                        <option value="<?= (int) $m['id'] ?>" data-runtime="<?= max(60, (int) ($m['runtime'] ?? 120)) ?>" <?= ((int) ($editingShow['movie_id'] ?? 0) === (int) $m['id']) ? 'selected' : '' ?>>
                                             <?= htmlspecialchars($m['title_vi'] ?: $m['title']) ?> (<?= (int) $m['runtime'] ?>p)
                                         </option>
                                     <?php endforeach; ?>
@@ -575,7 +575,7 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                             </div>
                             <div class="mb-2">
                                 <label class="form-label small">Chọn Phòng Chiếu *</label>
-                                <select name="room_id" class="form-select form-select-sm" required>
+                                <select name="room_id" id="adminShowRoomSelect" class="form-select form-select-sm" required>
                                     <?php foreach ($rooms as $r): ?>
                                         <option value="<?= (int) $r['id'] ?>" <?= ((int) ($editingShow['room_id'] ?? 0) === (int) $r['id']) ? 'selected' : '' ?>>
                                             <?= htmlspecialchars($r['name']) ?> (<?= (int) $r['capacity'] ?> ghế)
@@ -594,7 +594,9 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                                     }
                                 }
                                 ?>
-                                <input type="datetime-local" name="start_time" value="<?= $defaultStartVal ?>" class="form-control form-control-sm" required>
+                                <input type="datetime-local" name="start_time" id="adminShowStartTime" value="<?= $defaultStartVal ?>" class="form-control form-control-sm" required>
+                                <div class="form-text small" id="adminShowEndTimePreview"></div>
+                                <div class="alert alert-danger py-1 px-2 mt-2 mb-0 small d-none" id="adminShowOverlapWarning"></div>
                             </div>
                             <div class="mb-2">
                                 <label class="form-label small">Giá vé cơ bản (VNĐ) *</label>
@@ -656,7 +658,10 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                                             <td class="ps-3">#<?= (int) $sh['id'] ?></td>
                                             <td class="fw-semibold"><?= htmlspecialchars($sh['title_vi'] ?: $sh['movie_title']) ?></td>
                                             <td><?= htmlspecialchars($sh['room_name']) ?></td>
-                                            <td><?= date('H:i d/m/Y', $shTs) ?></td>
+                                            <td>
+                                                <div><?= date('H:i', $shTs) ?> - <?= !empty($sh['end_time']) ? date('H:i', strtotime($sh['end_time'])) : '' ?></div>
+                                                <div class="text-muted" style="font-size:11px;"><?= date('d/m/Y', $shTs) ?></div>
+                                            </td>
                                             <td class="text-danger fw-bold"><?= number_format((float) $sh['base_price']) ?>đ</td>
                                             <td><?= (int) $sh['available_seats'] ?> / <?= (int) $sh['total_seats'] ?></td>
                                             <td>
@@ -692,6 +697,89 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                 </div>
             </div>
         </div>
+        <?php
+        $activeRoomShowsJson = json_encode(array_values(array_map(static function (array $sh): array {
+            return [
+                'id' => (int) $sh['id'],
+                'room_id' => (int) $sh['room_id'],
+                'room_name' => (string) ($sh['room_name'] ?? ''),
+                'movie_title' => (string) (($sh['title_vi'] ?? '') ?: ($sh['movie_title'] ?? '')),
+                'start_ts' => strtotime((string) $sh['start_time']) * 1000,
+                'end_ts' => strtotime((string) $sh['end_time']) * 1000,
+                'start_label' => date('H:i', strtotime((string) $sh['start_time'])),
+                'end_label' => date('H:i d/m/Y', strtotime((string) $sh['end_time'])),
+                'status' => (string) ($sh['status'] ?? ''),
+            ];
+        }, array_filter($shows, static fn(array $s): bool => ($s['status'] ?? '') !== 'cancelled'))), JSON_UNESCAPED_UNICODE);
+        ?>
+        <script>
+        (function () {
+            const existingShows = <?= $activeRoomShowsJson ?>;
+            const currentEditId = <?= (int) ($editingShow['id'] ?? 0) ?>;
+            const form = document.getElementById('adminShowForm');
+            const movieSelect = document.getElementById('adminShowMovieSelect');
+            const roomSelect = document.getElementById('adminShowRoomSelect');
+            const startInput = document.getElementById('adminShowStartTime');
+            const endPreview = document.getElementById('adminShowEndTimePreview');
+            const warningBox = document.getElementById('adminShowOverlapWarning');
+
+            if (!form || !movieSelect || !roomSelect || !startInput) return;
+
+            function checkScheduleConflict() {
+                const selectedOpt = movieSelect.options[movieSelect.selectedIndex];
+                const runtimeMin = Math.max(60, parseInt(selectedOpt?.getAttribute('data-runtime') || '120', 10));
+                const roomId = parseInt(roomSelect.value || '0', 10);
+                const startVal = startInput.value;
+                if (!startVal) {
+                    if (endPreview) endPreview.textContent = '';
+                    if (warningBox) warningBox.classList.add('d-none');
+                    return true;
+                }
+
+                const startMs = new Date(startVal).getTime();
+                if (isNaN(startMs)) return true;
+                const endMs = startMs + runtimeMin * 60 * 1000;
+                const endDate = new Date(endMs);
+                const pad = n => String(n).padStart(2, '0');
+                if (endPreview) {
+                    endPreview.innerHTML = `Dự kiến kết thúc: <strong>${pad(endDate.getHours())}:${pad(endDate.getMinutes())} ${pad(endDate.getDate())}/${pad(endDate.getMonth() + 1)}/${endDate.getFullYear()}</strong> (${runtimeMin} phút)`;
+                }
+
+                const conflict = existingShows.find(sh =>
+                    sh.id !== currentEditId &&
+                    sh.room_id === roomId &&
+                    sh.start_ts < endMs &&
+                    sh.end_ts > startMs
+                );
+
+                if (conflict) {
+                    const msg = `Trùng lịch chiếu! ${conflict.room_name} đã có suất phim "${conflict.movie_title}" (#${conflict.id}) từ ${conflict.start_label} - ${conflict.end_label}.`;
+                    if (warningBox) {
+                        warningBox.innerHTML = '<i class="bi bi-exclamation-octagon-fill me-1"></i>' + msg;
+                        warningBox.classList.remove('d-none');
+                    }
+                    startInput.setCustomValidity(msg);
+                    return false;
+                } else {
+                    if (warningBox) warningBox.classList.add('d-none');
+                    startInput.setCustomValidity('');
+                    return true;
+                }
+            }
+
+            movieSelect.addEventListener('change', checkScheduleConflict);
+            roomSelect.addEventListener('change', checkScheduleConflict);
+            startInput.addEventListener('input', checkScheduleConflict);
+            startInput.addEventListener('change', checkScheduleConflict);
+            form.addEventListener('submit', function (e) {
+                if (!checkScheduleConflict()) {
+                    e.preventDefault();
+                    startInput.reportValidity();
+                }
+            });
+            checkScheduleConflict();
+        })();
+        </script>
 
     <?php elseif ($tab === 'groups'): ?>
         <div class="card border-0 shadow-sm bg-white">
