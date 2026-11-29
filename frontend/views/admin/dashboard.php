@@ -7,24 +7,6 @@ $upcomingShows = array_values(array_filter($shows ?? [], static function (array 
 $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): bool => ($m['status'] ?? '') === 'now_showing'));
 ?>
 <div>
-    <ul class="nav nav-pills mb-4 gap-2">
-        <?php if (!empty($isAdmin)): ?>
-            <li class="nav-item"><a class="nav-link <?= $tab === 'overview' ? 'active' : 'bg-white border text-dark' ?>" href="?route=admin&tab=overview">Tổng quan</a></li>
-            <li class="nav-item"><a class="nav-link <?= $tab === 'users' ? 'active' : 'bg-white border text-dark' ?>" href="?route=admin&tab=users">1. Rạp, Users & Mật khẩu Admin</a></li>
-            <li class="nav-item"><a class="nav-link <?= $tab === 'movies' ? 'active' : 'bg-white border text-dark' ?>" href="?route=admin&tab=movies">2. Phim & Thể loại</a></li>
-            <li class="nav-item"><a class="nav-link <?= $tab === 'rooms' ? 'active' : 'bg-white border text-dark' ?>" href="?route=admin&tab=rooms">3. Phòng & Ghế</a></li>
-            <li class="nav-item"><a class="nav-link <?= $tab === 'shows' ? 'active' : 'bg-white border text-dark' ?>" href="?route=admin&tab=shows">4. Suất chiếu (Shows)</a></li>
-            <li class="nav-item"><a class="nav-link <?= $tab === 'concessions' ? 'active' : 'bg-white border text-dark' ?>" href="?route=admin&tab=concessions">7. Bắp nước & Coupon</a></li>
-            <li class="nav-item"><a class="nav-link <?= $tab === 'groups' ? 'active' : 'bg-white border text-dark' ?>" href="?route=admin&tab=groups"><i class="bi bi-people me-1"></i>Đặt vé nhóm</a></li>
-        <?php elseif (!empty($isStaff)): ?>
-            <li class="nav-item"><a class="nav-link bg-white border text-dark" href="?route=schedule"><i class="bi bi-calendar3 me-1"></i>Xem lịch chiếu</a></li>
-        <?php endif; ?>
-        <li class="nav-item"><a class="nav-link <?= $tab === 'maintenance' ? 'active' : 'bg-white border text-dark' ?>" href="?route=admin&tab=maintenance"><i class="bi bi-tools me-1"></i>Sự cố & bảo trì</a></li>
-        <li class="nav-item"><a class="nav-link <?= $tab === 'incidents' ? 'active' : 'bg-white border text-dark' ?>" href="?route=admin&tab=incidents"><i class="bi bi-chat-square-text me-1"></i>Khiếu nại vé</a></li>
-        <li class="nav-item"><a class="nav-link <?= $tab === 'shifts' ? 'active' : 'bg-white border text-dark' ?>" href="?route=admin&tab=shifts"><i class="bi bi-calendar2-check me-1"></i>Ca trực</a></li>
-        <li class="nav-item"><a class="nav-link <?= $tab === 'bookings' ? 'active' : 'bg-white border text-dark' ?>" href="?route=admin&tab=bookings">Đơn vé & Soát vé QR</a></li>
-    </ul>
-
     <?php if ($tab === 'overview'): ?>
         <?php $stats = $overviewStats ?? []; ?>
         <div class="row g-3 mb-4">
