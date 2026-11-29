@@ -81,9 +81,13 @@ elseif (str_contains($age, '18')) $ageClass = 'age-T18';
         <h5 class="oswald-font fw-bold text-uppercase mb-3" style="color: var(--beta-blue);">
             <i class="bi bi-chat-dots-fill text-warning me-1"></i> ĐÁNH GIÁ TỪ KHÁN GIẢ TẠI RẠP
         </h5>
-        <?php if (!empty($_SESSION['user'])): ?>
+        <?php
+        $canReview = !empty($reviewEligibility['can_review']);
+        $reviewReason = $reviewEligibility['reason'] ?? '';
+        ?>
+        <?php if ($canReview): ?>
             <form method="POST" action="?route=movie/review" class="mb-4 pb-3 border-bottom">
-<input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
                 <input type="hidden" name="movie_id" value="<?= (int) $movie['id'] ?>">
                 <div class="row g-2">
                     <div class="col-md-3">
@@ -101,6 +105,10 @@ elseif (str_contains($age, '18')) $ageClass = 'age-T18';
                     </div>
                 </div>
             </form>
+        <?php elseif ($reviewReason !== ''): ?>
+            <div class="alert alert-secondary small py-2 px-3 mb-3">
+                <i class="bi bi-info-circle-fill me-1"></i> <?= htmlspecialchars($reviewReason) ?>
+            </div>
         <?php endif; ?>
 
         <?php if (empty($reviews)): ?>

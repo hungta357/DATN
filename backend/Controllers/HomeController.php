@@ -141,6 +141,8 @@ class HomeController extends BaseController
         $shows = $showModel->getShowsByMovie($id);
         $reviews = $engagementModel->getMovieReviews($id);
         $cinemaInfo = $userModel->getCinemaInfo();
+        $currentUserId = (int) ($_SESSION['user']['id'] ?? 0);
+        $reviewEligibility = $engagementModel->getReviewEligibility($currentUserId, $id);
 
         $this->view('home/movie_detail', [
             'pageTitle' => $movie['title'] . ' - ' . $cinemaInfo['name'],
@@ -148,6 +150,7 @@ class HomeController extends BaseController
             'shows' => $shows,
             'reviews' => $reviews,
             'cinemaInfo' => $cinemaInfo,
+            'reviewEligibility' => $reviewEligibility,
         ]);
     }
 
@@ -158,10 +161,13 @@ class HomeController extends BaseController
         $rating = (int) ($_POST['rating'] ?? 10);
         $comment = trim($_POST['comment'] ?? '');
 
-        $engagementModel = new EngagementModel();
-        $engagementModel->saveReview((int) $user['id'], $movieId, $rating, $comment);
-
-        $this->setFlash('success', 'Cảm ơn bạn đã gửi đánh giá bộ phim!');
+        try {
+            $engagementModel = new EngagementModel();
+            $engagementModel->saveReview((int) $user['id'], $movieId, $rating, $comment);
+            $this->setFlash('success', 'Cảm ơn bạn đã gửi đánh giá bộ phim!');
+        } catch (\Throwable $e) {
+            $this->setFlash('danger', $e->getMessage());
+        }
         $this->redirect('?route=movie/detail&id=' . $movieId);
     }
 
