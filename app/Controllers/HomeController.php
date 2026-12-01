@@ -32,6 +32,8 @@ class HomeController extends BaseController
         // Danh sách phim theo bộ lọc (tab + search + thể loại)
         $movies = $movieModel->getMovies($status, $keyword ?: null, $genreId);
 
+
+
         // Dữ liệu bổ sung cho các section trang chủ
         $nowShowingMovies = $movieModel->getMovies('now_showing');
         $comingSoonMovies = $movieModel->getMovies('coming_soon');

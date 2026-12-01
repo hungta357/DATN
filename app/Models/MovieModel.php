@@ -183,4 +183,18 @@ class MovieModel extends BaseModel
         $stmt->execute($movieIdsFromShows);
         return $stmt->fetchAll();
     }
+
+    public function getAllMoviesWithPosters()
+{
+    $sql = "SELECT *
+            FROM movies
+            WHERE poster_path IS NOT NULL
+            AND poster_path != ''
+            ORDER BY id DESC";
+
+    $stmt = $this->db->prepare($sql);
+    $stmt->execute();
+
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);
+}
 }
