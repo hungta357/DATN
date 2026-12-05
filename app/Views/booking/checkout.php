@@ -11,52 +11,64 @@
                     </span>
                 </div>
                 <div class="card-body p-4">
-                    <h4 class="fw-bold mb-1" style="color: var(--beta-blue);"><?= htmlspecialchars($booking['movie_title']) ?></h4>
-                    <p class="small text-muted mb-3">
-                        Phòng chiếu: <strong><?= htmlspecialchars($booking['room_name']) ?></strong> |
-                        Suất chiếu: <strong class="text-primary"><?= date('H:i - d/m/Y', strtotime($booking['start_time'])) ?></strong>
-                    </p>
-
-                    <h6 class="fw-bold small text-uppercase text-secondary">Danh sách ghế đã chọn</h6>
-                    <ul class="list-group mb-3">
-                        <?php foreach ($booking['seats'] as $s): ?>
-                            <li class="list-group-item d-flex justify-content-between">
-                                <span>Ghế <strong><?= htmlspecialchars($s['seat_code']) ?></strong> (<?= htmlspecialchars($s['seat_type_name']) ?>)</span>
-                                <span class="fw-semibold"><?= number_format((float) $s['seat_price']) ?>đ</span>
-                            </li>
-                        <?php endforeach; ?>
-                    </ul>
-
-                    <?php if (!empty($booking['concessions'])): ?>
-                        <h6 class="fw-bold small text-uppercase text-secondary">Combo Bắp Nước</h6>
-                        <ul class="list-group mb-3">
-                            <?php foreach ($booking['concessions'] as $c): ?>
-                                <li class="list-group-item d-flex justify-content-between">
-                                    <span><?= htmlspecialchars($c['concession_name']) ?> x <?= (int) $c['quantity'] ?></span>
-                                    <span class="fw-semibold"><?= number_format((float) $c['line_total']) ?>đ</span>
-                                </li>
-                            <?php endforeach; ?>
-                        </ul>
-                    <?php endif; ?>
-
-                    <div class="border-top pt-3 small">
-                        <div class="d-flex justify-content-between mb-1">
-                            <span>Tiền ghế:</span>
-                            <span><?= number_format((float) $booking['subtotal']) ?>đ</span>
-                        </div>
-                        <div class="d-flex justify-content-between mb-1">
-                            <span>Tiền bắp nước:</span>
-                            <span><?= number_format((float) $booking['concession_total']) ?>đ</span>
-                        </div>
-                        <div class="d-flex justify-content-between mb-1 text-success fw-semibold">
-                            <span>Giảm giá Voucher/Coupon:</span>
-                            <span>-<?= number_format((float) $booking['discount_amount']) ?>đ</span>
-                        </div>
-                        <div class="d-flex justify-content-between fs-5 fw-bold text-danger mt-2">
-                            <span>TỔNG THANH TOÁN:</span>
-                            <span><?= number_format((float) $booking['total_amount']) ?> VNĐ</span>
-                        </div>
+                    <?php
+                    $walletBalance = (float) ($wallet['balance'] ?? 0);
+                    $totalAmount = (float) ($booking['total_amount'] ?? 0);
+                    $needMore = max(0, $totalAmount - $walletBalance);
+                    ?>
+                    <div class="alert alert-info small mb-3">
+                        Số dư <strong>Ví Thành Viên CineNow</strong> của bạn:
+                        <strong class="text-danger"><?= number_format($walletBalance) ?> <?= htmlspecialchars($wallet['currency'] ?? 'VND') ?></strong>
+                        <?php if ($needMore > 0): ?>
+                            <div class="mt-2 text-danger fw-semibold">
+                                <i class="bi bi-exclamation-triangle me-1"></i>
+                                Số dư chưa đủ. Cần nạp thêm khoảng <strong><?= number_format($needMore) ?>đ</strong>.
+                            </div>
+                            <div class="mt-1">
+                                <a href="?route=wallet" class="btn btn-sm btn-outline-primary me-1">
+                                    <i class="bi bi-wallet2 me-1"></i> Nạp thêm vào ví
+                                </a>
+                                <span class="badge bg-secondary">hoặc chọn thanh toán tại quầy (POS)</span>
+                            </div>
+                        <?php else: ?>
+                            <a href="?route=wallet" class="ms-2 fw-bold">[Nạp thêm]</a>
+                        <?php endif; ?>
                     </div>
+
+                    <form method="POST" action="?route=booking/pay" id="checkoutPayForm">
+                        <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                        <input type="hidden" name="booking_id" value="<?= (int) $booking['id'] ?>">
+                        <?php foreach ($paymentMethods as $idx => $pm): ?>
+                            <?php
+                            $code = strtoupper((string) ($pm['code'] ?? ''));
+                            $isWallet = str_contains($code, 'WALLET') || str_contains(strtoupper($pm['name'] ?? ''), 'VÍ');
+                            $isPos = str_contains($code, 'POS') || str_contains($code, 'CASH') || str_contains(strtoupper($pm['name'] ?? ''), 'QUẦY');
+                            $disabledWallet = $isWallet && $needMore > 0;
+                            ?>
+                            <div class="form-check mb-2 p-3 border rounded-3 <?= $disabledWallet ? 'bg-light opacity-75' : 'bg-light' ?>">
+                                <input class="form-check-input ms-1" type="radio"
+                                    name="payment_method_id"
+                                    id="pm_<?= (int) $pm['id'] ?>"
+                                    value="<?= (int) $pm['id'] ?>"
+                                    data-is-wallet="<?= $isWallet ? '1' : '0' ?>"
+                                    <?= $disabledWallet ? 'disabled' : ($idx === 0 && !$disabledWallet ? 'checked' : '') ?>>
+                                <label class="form-check-label ms-2" for="pm_<?= (int) $pm['id'] ?>">
+                                    <strong style="color: var(--beta-blue);"><?= htmlspecialchars($pm['name']) ?></strong>
+                                    (<code><?= htmlspecialchars($pm['code']) ?></code>)
+                                    <div class="small text-muted"><?= htmlspecialchars($pm['description'] ?? '') ?></div>
+                                    <?php if ($disabledWallet): ?>
+                                        <div class="small text-danger mt-1"><i class="bi bi-lock me-1"></i> Số dư ví không đủ – vui lòng nạp thêm hoặc chọn POS/quầy.</div>
+                                    <?php elseif ($isPos): ?>
+                                        <div class="small text-success mt-1"><i class="bi bi-shop me-1"></i> Thanh toán tại quầy (POS) – phù hợp khi chưa nạp đủ ví.</div>
+                                    <?php endif; ?>
+                                </label>
+                            </div>
+                        <?php endforeach; ?>
+
+                        <button type="submit" class="btn btn-beta-buy w-100 py-2 mt-3">
+                            <i class="bi bi-check2-circle me-1"></i> XÁC NHẬN THANH TOÁN & NHẬN VÉ QR
+                        </button>
+                    </form>
                 </div>
             </div>
         </div>
@@ -75,15 +87,15 @@
                         </div>
 
                         <form method="POST" action="?route=booking/pay">
-<input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                            <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
                             <input type="hidden" name="booking_id" value="<?= (int) $booking['id'] ?>">
                             <?php foreach ($paymentMethods as $idx => $pm): ?>
                                 <div class="form-check mb-2 p-3 border rounded-3 bg-light">
                                     <input class="form-check-input ms-1" type="radio"
-                                           name="payment_method_id"
-                                           id="pm_<?= (int) $pm['id'] ?>"
-                                           value="<?= (int) $pm['id'] ?>"
-                                           <?= $idx === 0 ? 'checked' : '' ?>>
+                                        name="payment_method_id"
+                                        id="pm_<?= (int) $pm['id'] ?>"
+                                        value="<?= (int) $pm['id'] ?>"
+                                        <?= $idx === 0 ? 'checked' : '' ?>>
                                     <label class="form-check-label ms-2" for="pm_<?= (int) $pm['id'] ?>">
                                         <strong style="color: var(--beta-blue);"><?= htmlspecialchars($pm['name']) ?></strong> (<code><?= htmlspecialchars($pm['code']) ?></code>)
                                         <div class="small text-muted"><?= htmlspecialchars($pm['description'] ?? '') ?></div>

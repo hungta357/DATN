@@ -16,14 +16,10 @@
         </a>
         <?php
         $daysOfWeek = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
-        // Hôm nay + 6 ngày tới = 7 ngày gần nhất
-        for ($i = 0; $i < 7; $i++):
+        for ($i = 0; $i < 6; $i++):
             $ts = strtotime("+{$i} days");
             $dateVal = date('Y-m-d', $ts);
             $dayLabel = date('d/m', $ts) . ' - ' . $daysOfWeek[(int) date('w', $ts)];
-            if ($i === 0) {
-                $dayLabel = 'Hôm nay · ' . $dayLabel;
-            }
         ?>
             <a href="?route=schedule&date=<?= $dateVal ?>"
                class="btn <?= ($selectedDate === $dateVal) ? 'btn-beta-buy' : 'btn-outline-secondary' ?> px-3 py-2 oswald-font">
@@ -57,9 +53,6 @@
                         <a href="?route=movie/detail&id=<?= (int) $movie['id'] ?>" class="text-decoration-none" style="color: var(--beta-blue);">
                             <?= htmlspecialchars($movie['title_vi'] ?: $movie['title']) ?>
                         </a>
-                        <?php if (($movie['status'] ?? '') === 'coming_soon'): ?>
-                            <span class="badge bg-warning text-dark ms-2 align-middle" style="font-size:0.65rem;">XUẤT CHIẾU SỚM</span>
-                        <?php endif; ?>
                     </h4>
                     <div class="small text-muted mb-3">
                         <i class="bi bi-tags-fill text-primary me-1"></i> <?= htmlspecialchars($movie['genre_names'] ?: 'Điện ảnh') ?>
@@ -89,3 +82,4 @@
         </div>
     <?php endforeach; ?>
 </div>
+

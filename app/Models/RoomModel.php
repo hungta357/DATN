@@ -42,10 +42,10 @@ class RoomModel extends BaseModel
 
         foreach ($rows as $index => $rowLabel) {
             // Hàng A-B: Ghế thường (1), Hàng C-D: Ghế VIP (2), Hàng E: Ghế đôi Couple (3)
-            if ($index < 2) {
+            if ($index < 3) {
                 $seatTypeId = 1;
                 $maxNum = $seatsPerRow;
-            } elseif ($index < 4) {
+            } elseif ($index < 6) {
                 $seatTypeId = 2;
                 $maxNum = $seatsPerRow;
             } else {

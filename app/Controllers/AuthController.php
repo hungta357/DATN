@@ -62,7 +62,69 @@ class AuthController extends BaseController
 
     public function adminLogin(): void
     {
-        $this->redirect('?route=auth/login');
+        $this->redirect('?route=staff/login');
+    }
+
+    /**
+     * Cổng đăng nhập dành riêng cho Nhân viên & Quản trị viên rạp chiếu phim
+     */
+    public function staffLogin(): void
+    {
+        if (!empty($_SESSION['user']['roles']) && array_intersect(['admin', 'staff'], $_SESSION['user']['roles'])) {
+            $this->redirect('?route=admin');
+        }
+
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $emailInput = $_POST['email'] ?? '';
+            $password = $_POST['password'] ?? '';
+
+            if (!is_string($emailInput) || !is_string($password) || trim($emailInput) === '' || $password === '') {
+                $this->rememberAuthInput(['email' => is_string($emailInput) ? trim($emailInput) : '']);
+                $this->setFlash('danger', 'Vui lòng nhập email/mã nhân viên và mật khẩu.');
+                $this->redirect('?route=staff/login');
+            }
+
+            $email = strtolower(trim($emailInput));
+
+            $userModel = new UserModel();
+            $user = $userModel->findByEmail($email);
+
+            if (!$user || empty($user['password']) || !password_verify($password, (string) $user['password'])) {
+                $this->rememberAuthInput(['email' => $emailInput]);
+                $this->setFlash('danger', 'Tài khoản nhân viên hoặc mật khẩu không chính xác.');
+                $this->redirect('?route=staff/login');
+            }
+
+            if ($user['status'] !== 'active') {
+                $this->rememberAuthInput(['email' => $emailInput]);
+                $this->setFlash('warning', 'Tài khoản nhân sự này đang bị khóa hoặc ngừng hoạt động.');
+                $this->redirect('?route=staff/login');
+            }
+
+            $roles = $user['roles'] ?? [];
+            if (empty(array_intersect(['admin', 'staff'], $roles))) {
+                $this->rememberAuthInput(['email' => $emailInput]);
+                $this->setFlash('danger', 'Tài khoản này là tài khoản Khách hàng, không có quyền truy cập khu vực Nhân viên rạp.');
+                $this->redirect('?route=staff/login');
+            }
+
+            session_regenerate_id(true);
+            unset($_SESSION['auth_old_input'], $_SESSION['redirect_after_login']);
+            unset($user['password']);
+            $_SESSION['user'] = $user;
+
+            $isAdmin = in_array('admin', $roles, true);
+            $roleTitle = $isAdmin ? 'Quản trị viên' : 'Nhân viên rạp';
+            $targetUrl = $isAdmin ? '?route=admin' : '?route=admin&tab=bookings';
+
+            $this->setFlash('success', "Đăng nhập ca trực thành công! Xin chào {$roleTitle} {$user['name']}.");
+            $this->redirect($targetUrl);
+        }
+
+        $this->view('auth/staff_login', [
+            'pageTitle' => 'Cổng đăng nhập Nhân viên rạp',
+            'oldInput' => $this->consumeAuthInput(),
+        ]);
     }
 
     public function adminLogout(): void

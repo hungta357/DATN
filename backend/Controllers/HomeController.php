@@ -23,22 +23,23 @@ class HomeController extends BaseController
             $status = null;
         }
         $keyword = trim($_GET['q'] ?? '');
-
-        $movies = $movieModel->getMovies($status, $keyword ?: null);
-        $allMovies = $movieModel->getMovies(null, null);
+        $genreId = (int) ($_GET['genre_id'] ?? 0);
+        $genreId = $genreId > 0 ? $genreId : null;
         $genres = $movieModel->getAllGenres();
+
+        $movies = $movieModel->getMovies($status, $keyword ?: null, $genreId);
         $cinemaInfo = $userModel->getCinemaInfo();
         $showsByMovie = $showModel->getSellingShowsGroupedByMovie();
 
         $this->view('home/index', [
             'pageTitle' => $cinemaInfo['name'] . ' - Hệ thống rạp chiếu phim',
             'movies' => $movies,
-            'allMovies' => $allMovies,
-            'genres' => $genres,
             'showsByMovie' => $showsByMovie,
             'cinemaInfo' => $cinemaInfo,
             'currentStatus' => $status ?? 'all',
             'keyword' => $keyword,
+            'genres' => $genres,
+            'selectedGenreId' => $genreId,
         ]);
     }
 
@@ -94,7 +95,7 @@ class HomeController extends BaseController
         $userModel = new UserModel();
 
         $cinemaInfo = $userModel->getCinemaInfo();
-        $coupons = $engagementModel->getAllCoupons();
+        $coupons = $engagementModel->getActiveCoupons();
         $concessions = $engagementModel->getActiveConcessions();
 
         $this->view('home/promotions', [
@@ -140,6 +141,8 @@ class HomeController extends BaseController
         $shows = $showModel->getShowsByMovie($id);
         $reviews = $engagementModel->getMovieReviews($id);
         $cinemaInfo = $userModel->getCinemaInfo();
+        $currentUserId = (int) ($_SESSION['user']['id'] ?? 0);
+        $reviewEligibility = $engagementModel->getReviewEligibility($currentUserId, $id);
 
         $this->view('home/movie_detail', [
             'pageTitle' => $movie['title'] . ' - ' . $cinemaInfo['name'],
@@ -147,6 +150,7 @@ class HomeController extends BaseController
             'shows' => $shows,
             'reviews' => $reviews,
             'cinemaInfo' => $cinemaInfo,
+            'reviewEligibility' => $reviewEligibility,
         ]);
     }
 
@@ -157,10 +161,13 @@ class HomeController extends BaseController
         $rating = (int) ($_POST['rating'] ?? 10);
         $comment = trim($_POST['comment'] ?? '');
 
-        $engagementModel = new EngagementModel();
-        $engagementModel->saveReview((int) $user['id'], $movieId, $rating, $comment);
-
-        $this->setFlash('success', 'Cảm ơn bạn đã gửi đánh giá bộ phim!');
+        try {
+            $engagementModel = new EngagementModel();
+            $engagementModel->saveReview((int) $user['id'], $movieId, $rating, $comment);
+            $this->setFlash('success', 'Cảm ơn bạn đã gửi đánh giá bộ phim!');
+        } catch (\Throwable $e) {
+            $this->setFlash('danger', $e->getMessage());
+        }
         $this->redirect('?route=movie/detail&id=' . $movieId);
     }
 

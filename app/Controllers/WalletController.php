@@ -28,11 +28,24 @@ class WalletController extends BaseController
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $amount = (float) ($_POST['amount'] ?? 0);
             $note = trim($_POST['note'] ?? 'Nạp tiền vào ví nội bộ');
+            $gatewayVerified = (string) ($_POST['gateway_verified'] ?? '0');
+            $gatewayRef = trim((string) ($_POST['gateway_ref'] ?? ''));
+            $paymentChannel = trim((string) ($_POST['payment_channel'] ?? 'VIETQR'));
 
             try {
+                // Bắt buộc phải quét / xác nhận giao dịch thành công trước khi nạp
+                if ($gatewayVerified !== '1' || $gatewayRef === '') {
+                    throw new \Exception('Vui lòng quét mã QR và nhấn "Kiểm tra & xác nhận đã chuyển khoản" trước khi nạp tiền vào ví.');
+                }
+
+                if (!preg_match('/^TX[A-Z0-9]{8,}$/i', $gatewayRef)) {
+                    throw new \Exception('Mã giao dịch không hợp lệ. Vui lòng tạo lại mã QR và xác nhận lại.');
+                }
+
                 $walletModel = new PaymentWalletModel();
-                $walletModel->deposit((int) $user['id'], $amount, $note);
-                $this->setFlash('success', 'Nạp thành công ' . number_format($amount) . 'đ vào Ví nội bộ!');
+                $fullNote = $note . ' | Kênh: ' . $paymentChannel . ' | Mã GD: ' . $gatewayRef;
+                $walletModel->deposit((int) $user['id'], $amount, $fullNote);
+                $this->setFlash('success', 'Xác nhận quét thành công! Đã nạp ' . number_format($amount) . 'đ vào Ví nội bộ.');
             } catch (\Throwable $e) {
                 $this->setFlash('danger', $e->getMessage());
             }
@@ -40,4 +53,3 @@ class WalletController extends BaseController
         $this->redirect('?route=wallet');
     }
 }
-

@@ -30,6 +30,18 @@ class EngagementModel extends BaseModel
         return $this->db->query("SELECT * FROM coupons ORDER BY id DESC")->fetchAll();
     }
 
+    public function getActiveCoupons(): array
+    {
+        return $this->db->query("
+            SELECT * FROM coupons
+            WHERE status = 'active'
+              AND (starts_at IS NULL OR starts_at <= NOW())
+              AND (expires_at IS NULL OR expires_at >= NOW())
+              AND (usage_limit IS NULL OR used_count < usage_limit)
+            ORDER BY id DESC
+        ")->fetchAll();
+    }
+
     public function validateCoupon(string $code, float $orderAmount): array
     {
         $stmt = $this->db->prepare("SELECT * FROM coupons WHERE code = :code AND status = 'active' LIMIT 1 FOR UPDATE");
@@ -72,94 +84,141 @@ class EngagementModel extends BaseModel
     }
 
     // --- 7.3 REVIEWS (ĐÁNH GIÁ PHIM) ---
-    /** Mỗi tài khoản chỉ 1 đánh giá / phim (UNIQUE user_id + movie_id). */
-    public function getUserReviewForMovie(int $userId, int $movieId): ?array
+    public function getMovieReviews(int $movieId): array
     {
-        $stmt = $this->db->prepare("
-            SELECT rv.*, u.name AS user_name
-            FROM reviews rv
-            INNER JOIN users u ON u.id = rv.user_id
-            WHERE rv.user_id = :uid AND rv.movie_id = :mid
-            LIMIT 1
-        ");
-        $stmt->execute(['uid' => $userId, 'mid' => $movieId]);
-        $row = $stmt->fetch();
-        return $row ?: null;
-    }
-
-    public function getMovieReviews(int $movieId, int $page = 1, int $perPage = 5): array
-    {
-        $page = max(1, $page);
-        $perPage = max(1, min(50, $perPage));
-        $offset = ($page - 1) * $perPage;
-
-        $countStmt = $this->db->prepare("
-            SELECT COUNT(*) FROM reviews
-            WHERE movie_id = :mid AND status = 'approved'
-        ");
-        $countStmt->execute(['mid' => $movieId]);
-        $total = (int) $countStmt->fetchColumn();
-
         $sql = "SELECT rv.*, u.name AS user_name
                 FROM reviews rv
                 INNER JOIN users u ON u.id = rv.user_id
                 WHERE rv.movie_id = :mid AND rv.status = 'approved'
-                ORDER BY rv.created_at DESC
-                LIMIT {$perPage} OFFSET {$offset}";
+                ORDER BY rv.created_at DESC";
         $stmt = $this->db->prepare($sql);
         $stmt->execute(['mid' => $movieId]);
-        $items = $stmt->fetchAll();
-
-        return [
-            'items' => $items,
-            'total' => $total,
-            'page' => $page,
-            'per_page' => $perPage,
-            'total_pages' => max(1, (int) ceil($total / $perPage)),
-        ];
+        return $stmt->fetchAll();
     }
 
     /**
-     * Lưu đánh giá: mỗi user chỉ 1 bản ghi / phim.
-     * @return string 'created' | 'updated'
+     * Kiểm tra điều kiện được phép đánh giá phim:
+     * 1. Phim phải đã được khởi chiếu (status khác 'coming_soon' và release_date <= hôm nay).
+     * 2. Phim đã có khách hàng mua vé xem và chính khách hàng đang đăng nhập đã mua vé xác nhận (hoặc đã soát vé) cho phim này.
      */
-    public function saveReview(int $userId, int $movieId, int $rating, string $comment): string
+    public function getReviewEligibility(int $userId, int $movieId): array
     {
-        $rating = max(1, min(10, $rating));
-        $existing = $this->getUserReviewForMovie($userId, $movieId);
+        $stmtMovie = $this->db->prepare("SELECT id, title, status, release_date FROM movies WHERE id = :id LIMIT 1");
+        $stmtMovie->execute(['id' => $movieId]);
+        $movie = $stmtMovie->fetch();
 
-        if ($existing) {
-            $sql = "UPDATE reviews
-                    SET rating = :rating, comment = :comment, status = 'approved', updated_at = NOW()
-                    WHERE user_id = :uid AND movie_id = :mid";
-            $stmt = $this->db->prepare($sql);
-            $stmt->execute([
-                'rating' => $rating,
-                'comment' => $comment,
-                'uid' => $userId,
-                'mid' => $movieId,
-            ]);
-            return 'updated';
+        if (!$movie) {
+            return [
+                'can_review' => false,
+                'reason' => 'Không tìm thấy bộ phim.',
+                'booking_id' => null,
+            ];
         }
 
-        $sql = "INSERT INTO reviews (user_id, movie_id, rating, comment, status, created_at, updated_at)
-                VALUES (:uid, :mid, :rating, :comment, 'approved', NOW(), NOW())";
+        if ($movie['status'] === 'coming_soon' || (!empty($movie['release_date']) && strtotime($movie['release_date']) > time())) {
+            return [
+                'can_review' => false,
+                'reason' => 'Phim chưa khởi chiếu nên chưa thể gửi đánh giá.',
+                'booking_id' => null,
+            ];
+        }
+
+        // Kiểm tra phim đã có bất kỳ khách hàng nào mua vé xem chưa
+        $stmtTotalViewers = $this->db->prepare("
+            SELECT COUNT(b.id)
+            FROM bookings b
+            INNER JOIN shows sh ON sh.id = b.show_id
+            WHERE sh.movie_id = :mid AND b.status = 'confirmed'
+        ");
+        $stmtTotalViewers->execute(['mid' => $movieId]);
+        if ((int) $stmtTotalViewers->fetchColumn() === 0) {
+            return [
+                'can_review' => false,
+                'reason' => 'Phim hiện chưa có khách hàng nào đặt vé xem nên chưa mở đánh giá.',
+                'booking_id' => null,
+            ];
+        }
+
+        if ($userId <= 0) {
+            return [
+                'can_review' => false,
+                'reason' => 'Vui lòng đăng nhập bằng tài khoản đã mua vé xem phim này để gửi đánh giá.',
+                'booking_id' => null,
+            ];
+        }
+
+        // Kiểm tra khách hàng hiện tại đã mua vé thành công (bao gồm cả đơn cá nhân hoặc thành viên đơn nhóm) cho phim này chưa
+        try {
+            $stmtUserBooking = $this->db->prepare("
+                SELECT b.id
+                FROM bookings b
+                INNER JOIN shows sh ON sh.id = b.show_id
+                LEFT JOIN group_bookings gb ON gb.booking_id = b.id
+                LEFT JOIN group_members gm ON gm.group_id = gb.id AND gm.user_id = :member_uid
+                WHERE sh.movie_id = :mid
+                  AND b.status = 'confirmed'
+                  AND (b.user_id = :uid OR gm.user_id IS NOT NULL)
+                ORDER BY b.id DESC
+                LIMIT 1
+            ");
+            $stmtUserBooking->execute([
+                'mid' => $movieId,
+                'uid' => $userId,
+                'member_uid' => $userId,
+            ]);
+            $bookingId = $stmtUserBooking->fetchColumn();
+        } catch (\PDOException $e) {
+            $stmtUserBooking = $this->db->prepare("
+                SELECT b.id
+                FROM bookings b
+                INNER JOIN shows sh ON sh.id = b.show_id
+                WHERE sh.movie_id = :mid AND b.status = 'confirmed' AND b.user_id = :uid
+                ORDER BY b.id DESC
+                LIMIT 1
+            ");
+            $stmtUserBooking->execute(['mid' => $movieId, 'uid' => $userId]);
+            $bookingId = $stmtUserBooking->fetchColumn();
+        }
+
+        if (!$bookingId) {
+            return [
+                'can_review' => false,
+                'reason' => 'Chỉ khách hàng đã đặt vé xem bộ phim này mới có thể gửi đánh giá.',
+                'booking_id' => null,
+            ];
+        }
+
+        return [
+            'can_review' => true,
+            'reason' => '',
+            'booking_id' => (int) $bookingId,
+        ];
+    }
+
+    public function saveReview(int $userId, int $movieId, int $rating, string $comment): void
+    {
+        $eligibility = $this->getReviewEligibility($userId, $movieId);
+        if (!$eligibility['can_review']) {
+            throw new Exception($eligibility['reason']);
+        }
+
+        $comment = trim($comment);
+        if ($comment === '') {
+            throw new Exception('Vui lòng nhập nội dung đánh giá bộ phim.');
+        }
+
+        $rating = max(1, min(10, $rating));
+        $sql = "INSERT INTO reviews (user_id, movie_id, booking_id, rating, comment, status, created_at, updated_at)
+                VALUES (:uid, :mid, :bid, :rating, :comment, 'approved', NOW(), NOW())
+                ON DUPLICATE KEY UPDATE booking_id = VALUES(booking_id), rating = VALUES(rating), comment = VALUES(comment), updated_at = NOW()";
         $stmt = $this->db->prepare($sql);
         $stmt->execute([
             'uid' => $userId,
             'mid' => $movieId,
+            'bid' => $eligibility['booking_id'],
             'rating' => $rating,
             'comment' => $comment,
         ]);
-        return 'created';
-    }
-
-    /** Chỉ chủ đánh giá mới xóa được. */
-    public function deleteReview(int $userId, int $reviewId): bool
-    {
-        $stmt = $this->db->prepare("DELETE FROM reviews WHERE id = :id AND user_id = :uid");
-        $stmt->execute(['id' => $reviewId, 'uid' => $userId]);
-        return $stmt->rowCount() > 0;
     }
 
     // --- 7.4 WISHLISTS (PHIM YÊU THÍCH) ---
@@ -191,210 +250,18 @@ class EngagementModel extends BaseModel
         return $stmt->fetchAll();
     }
 
-    
-    public function createContactMessage(array $data): int
+    // --- 7.5 NOTIFICATIONS (THÔNG BÁO) ---
+    public function getUserNotifications(int $userId): array
     {
-        $stmt = $this->db->prepare("INSERT INTO contact_messages (user_id, full_name, email, phone, subject, message, status, created_at, updated_at) VALUES (:user_id, :full_name, :email, :phone, :subject, :message, 'new', NOW(), NOW())");
-        $stmt->execute([
-            'user_id' => $data['user_id'] ?: null,
-            'full_name' => $data['full_name'],
-            'email' => $data['email'],
-            'phone' => $data['phone'] ?: null,
-            'subject' => $data['subject'],
-            'message' => $data['message'],
-        ]);
-        return (int) $this->db->lastInsertId();
-    }
-
-    public function getAllContactMessages(): array
-    {
-        return $this->db->query("SELECT * FROM contact_messages ORDER BY FIELD(status, 'new', 'processing', 'replied', 'closed'), created_at DESC")->fetchAll();
-    }
-
-    public function updateContactMessageStatus(int $id, string $status, string $reply = ''): bool
-    {
-        $stmt = $this->db->prepare("UPDATE contact_messages SET status = :status, admin_reply = :reply, replied_at = CASE WHEN :status2 IN ('replied','closed') THEN NOW() ELSE replied_at END, updated_at = NOW() WHERE id = :id");
-        return $stmt->execute(['status' => $status, 'status2' => $status, 'reply' => $reply ?: null, 'id' => $id]);
-    }
-
-    // --- 7.5 NOTIFICATIONS (THÔNG BÁO KHÁCH HÀNG) ---
-    public function getUserNotifications(int $userId, int $page = 1, int $perPage = 10): array
-    {
-        $page = max(1, $page);
-        $perPage = max(1, min(50, $perPage));
-        $offset = ($page - 1) * $perPage;
-
-        $countStmt = $this->db->prepare("SELECT COUNT(*) FROM notifications WHERE user_id = :uid");
-        $countStmt->execute(['uid' => $userId]);
-        $total = (int) $countStmt->fetchColumn();
-
-        $stmt = $this->db->prepare("
-            SELECT * FROM notifications
-            WHERE user_id = :uid
-            ORDER BY created_at DESC
-            LIMIT {$perPage} OFFSET {$offset}
-        ");
+        $stmt = $this->db->prepare("SELECT * FROM notifications WHERE user_id = :uid ORDER BY created_at DESC LIMIT 30");
         $stmt->execute(['uid' => $userId]);
-        $items = $stmt->fetchAll();
-
-        return [
-            'items' => $items,
-            'total' => $total,
-            'page' => $page,
-            'per_page' => $perPage,
-            'total_pages' => max(1, (int) ceil($total / $perPage)),
-        ];
-    }
-
-    public function countUnreadNotifications(int $userId): int
-    {
-        $stmt = $this->db->prepare("SELECT COUNT(*) FROM notifications WHERE user_id = :uid AND read_at IS NULL");
-        $stmt->execute(['uid' => $userId]);
-        return (int) $stmt->fetchColumn();
-    }
-
-    public function markNotificationRead(int $userId, int $notificationId): bool
-    {
-        $stmt = $this->db->prepare("
-            UPDATE notifications
-            SET read_at = NOW(), updated_at = NOW()
-            WHERE id = :id AND user_id = :uid AND read_at IS NULL
-        ");
-        $stmt->execute(['id' => $notificationId, 'uid' => $userId]);
-        return $stmt->rowCount() > 0;
+        return $stmt->fetchAll();
     }
 
     public function markAllNotificationsRead(int $userId): void
     {
         $this->db->prepare("UPDATE notifications SET read_at = NOW(), updated_at = NOW() WHERE user_id = :uid AND read_at IS NULL")
                  ->execute(['uid' => $userId]);
-    }
-
-    public function createNotification(int $userId, string $title, string $message, string $type = 'system'): int
-    {
-        $stmt = $this->db->prepare("
-            INSERT INTO notifications (user_id, title, message, type, created_at, updated_at)
-            VALUES (:uid, :title, :message, :type, NOW(), NOW())
-        ");
-        $stmt->execute([
-            'uid' => $userId,
-            'title' => $title,
-            'message' => $message,
-            'type' => $type,
-        ]);
-        return (int) $this->db->lastInsertId();
-    }
-
-    // --- 7.6 CINEMA / FACILITY REVIEWS (ĐÁNH GIÁ RẠP & CƠ SỞ VẬT CHẤT) ---
-
-    public function getUserCinemaReview(int $userId): ?array
-    {
-        $stmt = $this->db->prepare("
-            SELECT cr.*, u.name AS user_name
-            FROM cinema_reviews cr
-            INNER JOIN users u ON u.id = cr.user_id
-            WHERE cr.user_id = :uid
-            LIMIT 1
-        ");
-        $stmt->execute(['uid' => $userId]);
-        $row = $stmt->fetch();
-        return $row ?: null;
-    }
-
-    public function getCinemaReviews(int $page = 1, int $perPage = 5): array
-    {
-        $page = max(1, $page);
-        $perPage = max(1, min(50, $perPage));
-        $offset = ($page - 1) * $perPage;
-
-        $total = (int) $this->db->query("SELECT COUNT(*) FROM cinema_reviews WHERE status = 'approved'")->fetchColumn();
-
-        $sql = "SELECT cr.*, u.name AS user_name
-                FROM cinema_reviews cr
-                INNER JOIN users u ON u.id = cr.user_id
-                WHERE cr.status = 'approved'
-                ORDER BY cr.created_at DESC
-                LIMIT {$perPage} OFFSET {$offset}";
-        $items = $this->db->query($sql)->fetchAll();
-
-        return [
-            'items' => $items,
-            'total' => $total,
-            'page' => $page,
-            'per_page' => $perPage,
-            'total_pages' => max(1, (int) ceil($total / $perPage)),
-        ];
-    }
-
-    /** Điểm trung bình các tiêu chí đánh giá rạp. */
-    public function getCinemaReviewStats(): array
-    {
-        $sql = "SELECT
-                    COUNT(*) AS total_reviews,
-                    ROUND(AVG(rating_overall), 1) AS avg_overall,
-                    ROUND(AVG(rating_facility), 1) AS avg_facility,
-                    ROUND(AVG(rating_cleanliness), 1) AS avg_cleanliness,
-                    ROUND(AVG(rating_sound), 1) AS avg_sound,
-                    ROUND(AVG(rating_service), 1) AS avg_service
-                FROM cinema_reviews
-                WHERE status = 'approved'";
-        $row = $this->db->query($sql)->fetch() ?: [];
-        return [
-            'total_reviews' => (int) ($row['total_reviews'] ?? 0),
-            'avg_overall' => (float) ($row['avg_overall'] ?? 0),
-            'avg_facility' => (float) ($row['avg_facility'] ?? 0),
-            'avg_cleanliness' => (float) ($row['avg_cleanliness'] ?? 0),
-            'avg_sound' => (float) ($row['avg_sound'] ?? 0),
-            'avg_service' => (float) ($row['avg_service'] ?? 0),
-        ];
-    }
-
-    /**
-     * Mỗi tài khoản chỉ 1 đánh giá rạp.
-     * @return string 'created'|'updated'
-     */
-    public function saveCinemaReview(int $userId, array $data): string
-    {
-        $clamp = static fn($v) => max(1, min(10, (int) $v));
-        $payload = [
-            'uid' => $userId,
-            'rating_overall' => $clamp($data['rating_overall'] ?? 10),
-            'rating_facility' => $clamp($data['rating_facility'] ?? 10),
-            'rating_cleanliness' => $clamp($data['rating_cleanliness'] ?? 10),
-            'rating_sound' => $clamp($data['rating_sound'] ?? 10),
-            'rating_service' => $clamp($data['rating_service'] ?? 10),
-            'comment' => trim((string) ($data['comment'] ?? '')),
-        ];
-
-        $existing = $this->getUserCinemaReview($userId);
-        if ($existing) {
-            $sql = "UPDATE cinema_reviews SET
-                        rating_overall = :rating_overall,
-                        rating_facility = :rating_facility,
-                        rating_cleanliness = :rating_cleanliness,
-                        rating_sound = :rating_sound,
-                        rating_service = :rating_service,
-                        comment = :comment,
-                        status = 'approved',
-                        updated_at = NOW()
-                    WHERE user_id = :uid";
-            $this->db->prepare($sql)->execute($payload);
-            return 'updated';
-        }
-
-        $sql = "INSERT INTO cinema_reviews
-                    (user_id, rating_overall, rating_facility, rating_cleanliness, rating_sound, rating_service, comment, status, created_at, updated_at)
-                VALUES
-                    (:uid, :rating_overall, :rating_facility, :rating_cleanliness, :rating_sound, :rating_service, :comment, 'approved', NOW(), NOW())";
-        $this->db->prepare($sql)->execute($payload);
-        return 'created';
-    }
-
-    public function deleteCinemaReview(int $userId, int $reviewId): bool
-    {
-        $stmt = $this->db->prepare("DELETE FROM cinema_reviews WHERE id = :id AND user_id = :uid");
-        $stmt->execute(['id' => $reviewId, 'uid' => $userId]);
-        return $stmt->rowCount() > 0;
     }
 }
 

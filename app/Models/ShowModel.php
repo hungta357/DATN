@@ -15,6 +15,29 @@ use Exception;
 class ShowModel extends BaseModel
 {
     protected string $table = 'shows';
+    private static bool $seatTokenColumnEnsured = false;
+
+    public function __construct()
+    {
+        parent::__construct();
+        $this->ensureSeatTokenColumn();
+    }
+
+    private function ensureSeatTokenColumn(): void
+    {
+        if (self::$seatTokenColumnEnsured) {
+            return;
+        }
+        self::$seatTokenColumnEnsured = true;
+        try {
+            $stmt = $this->db->query("SHOW COLUMNS FROM show_seats LIKE 'held_by_token'");
+            if ($stmt->rowCount() === 0) {
+                $this->db->exec("ALTER TABLE show_seats ADD COLUMN held_by_token VARCHAR(64) NULL AFTER held_by_user_id");
+            }
+        } catch (\Throwable $e) {
+            // Bỏ qua nếu chưa có bảng
+        }
+    }
 
     public function getShowsByMovie(int $movieId): array
     {
@@ -50,18 +73,10 @@ class ShowModel extends BaseModel
 
     /**
      * Lấy tất cả suất chiếu đang mở bán nhóm theo movie_id (phục vụ popup MUA VÉ nhanh & trang Lịch chiếu theo ngày kiểu Beta Cinema)
-     * Hỗ trợ xuất chiếu sớm: suất của phim coming_soon vẫn hiện khi đến đúng ngày.
      */
     public function getSellingShowsGroupedByMovie(?string $date = null): array
     {
-        // Tự chuyển phim sắp chiếu → đang chiếu khi đã đến ngày phát hành
-        $movieModel = new MovieModel();
-        $promotedIds = $movieModel->promoteMoviesDueForRelease();
-        foreach ($promotedIds as $pid) {
-            $this->ensureUpcomingShowsForMovie((int) $pid, 65000, 3);
-        }
-
-        // Đảm bảo các phim đang chiếu đều có suất chiếu mở bán trong 7 ngày tới
+        // Đảm bảo các phim đang chiếu đều có suất chiếu mở bán trong tương lai
         $stmtMissing = $this->db->query("
             SELECT m.id
             FROM movies m
@@ -77,9 +92,6 @@ class ShowModel extends BaseModel
         foreach ($missingMovieIds as $mid) {
             $this->ensureUpcomingShowsForMovie((int) $mid, 65000, 3);
         }
-
-        // Suất đã lên lịch (scheduled) trong cửa sổ hôm nay + 7 ngày → mở bán (selling)
-        $this->activateScheduledShowsInWindow(7);
 
         $whereDate = '';
         $params = [];
@@ -112,24 +124,6 @@ class ShowModel extends BaseModel
             $grouped[(int) $row['movie_id']][] = $row;
         }
         return $grouped;
-    }
-
-    /**
-     * Xuất chiếu sớm: khi suất (status=scheduled) bước vào cửa sổ hôm nay + $days ngày,
-     * tự chuyển sang selling để khách đặt vé được ngay.
-     */
-    public function activateScheduledShowsInWindow(int $days = 7): int
-    {
-        $days = max(1, min(14, $days));
-        $windowEnd = date('Y-m-d H:i:s', strtotime("+{$days} days"));
-        $sql = "UPDATE shows
-                SET status = 'selling', updated_at = NOW()
-                WHERE status = 'scheduled'
-                  AND start_time > NOW()
-                  AND start_time <= :window_end";
-        $stmt = $this->db->prepare($sql);
-        $stmt->execute(['window_end' => $windowEnd]);
-        return $stmt->rowCount();
     }
 
     public function getAllShowsWithDetails(): array
@@ -183,19 +177,26 @@ class ShowModel extends BaseModel
 
         $this->db->beginTransaction();
         try {
-            $stmtRoom = $this->db->prepare('SELECT id FROM rooms WHERE id = :room_id FOR UPDATE');
+            $stmtRoom = $this->db->prepare('SELECT id, status FROM rooms WHERE id = :room_id FOR UPDATE');
             $stmtRoom->execute(['room_id' => $roomId]);
-            if (!$stmtRoom->fetchColumn()) {
+            $room = $stmtRoom->fetch();
+            if (!$room) {
                 throw new Exception('Phòng chiếu không tồn tại.');
+            }
+            if ($room['status'] !== 'active') {
+                throw new Exception('Không thể tạo suất chiếu cho phòng đang bảo trì hoặc ngừng hoạt động.');
             }
 
             $stmtOverlap = $this->db->prepare("
-                SELECT id
-                FROM shows
-                WHERE room_id = :room_id
-                  AND status <> 'cancelled'
-                  AND start_time < :end_time
-                  AND end_time > :start_time
+                SELECT sh.id, sh.start_time, sh.end_time, m.title, m.title_vi, r.name AS room_name
+                FROM shows sh
+                INNER JOIN movies m ON m.id = sh.movie_id
+                INNER JOIN rooms r ON r.id = sh.room_id
+                WHERE sh.room_id = :room_id
+                  AND sh.status <> 'cancelled'
+                  AND sh.start_time < :end_time
+                  AND sh.end_time > :start_time
+                ORDER BY sh.start_time ASC
                 LIMIT 1
                 FOR UPDATE
             ");
@@ -204,8 +205,11 @@ class ShowModel extends BaseModel
                 'start_time' => $startTime,
                 'end_time' => $endTime,
             ]);
-            if ($stmtOverlap->fetchColumn()) {
-                throw new Exception('Phòng chiếu đã có suất khác trong khoảng thời gian này.');
+            $conflict = $stmtOverlap->fetch();
+            if ($conflict) {
+                $conflictMovie = $conflict['title_vi'] ?: $conflict['title'];
+                $conflictWindow = date('H:i', strtotime($conflict['start_time'])) . ' - ' . date('H:i d/m/Y', strtotime($conflict['end_time']));
+                throw new Exception("Trùng lịch chiếu! {$conflict['room_name']} đã có suất chiếu phim \"{$conflictMovie}\" (#{$conflict['id']}) trong khung giờ {$conflictWindow}.");
             }
 
             $showId = $this->create([
@@ -277,15 +281,37 @@ class ShowModel extends BaseModel
 
         $this->db->beginTransaction();
         try {
+            $oldRoomId = (int) $existing['room_id'];
+            if ($roomId !== $oldRoomId) {
+                $stmtActiveBookings = $this->db->prepare("
+                    SELECT COUNT(*) FROM bookings
+                    WHERE show_id = :show_id AND status IN ('confirmed', 'pending')
+                ");
+                $stmtActiveBookings->execute(['show_id' => $showId]);
+                if ((int) $stmtActiveBookings->fetchColumn() > 0) {
+                    throw new Exception('Không thể đổi phòng chiếu cho suất chiếu đã có khách đặt vé.');
+                }
+
+                $stmtRoom = $this->db->prepare('SELECT id, status FROM rooms WHERE id = :room_id FOR UPDATE');
+                $stmtRoom->execute(['room_id' => $roomId]);
+                $newRoom = $stmtRoom->fetch();
+                if (!$newRoom || $newRoom['status'] !== 'active') {
+                    throw new Exception('Phòng chiếu mới không tồn tại hoặc đang bảo trì.');
+                }
+            }
+
             if ($status !== 'cancelled') {
                 $stmtOverlap = $this->db->prepare("
-                    SELECT id
-                    FROM shows
-                    WHERE room_id = :room_id
-                      AND id <> :show_id
-                      AND status <> 'cancelled'
-                      AND start_time < :end_time
-                      AND end_time > :start_time
+                    SELECT sh.id, sh.start_time, sh.end_time, m.title, m.title_vi, r.name AS room_name
+                    FROM shows sh
+                    INNER JOIN movies m ON m.id = sh.movie_id
+                    INNER JOIN rooms r ON r.id = sh.room_id
+                    WHERE sh.room_id = :room_id
+                      AND sh.id <> :show_id
+                      AND sh.status <> 'cancelled'
+                      AND sh.start_time < :end_time
+                      AND sh.end_time > :start_time
+                    ORDER BY sh.start_time ASC
                     LIMIT 1
                     FOR UPDATE
                 ");
@@ -295,8 +321,11 @@ class ShowModel extends BaseModel
                     'start_time' => $startTime,
                     'end_time' => $endTime,
                 ]);
-                if ($stmtOverlap->fetchColumn()) {
-                    throw new Exception('Phòng chiếu đã có suất khác trùng trong khoảng thời gian này.');
+                $conflict = $stmtOverlap->fetch();
+                if ($conflict) {
+                    $conflictMovie = $conflict['title_vi'] ?: $conflict['title'];
+                    $conflictWindow = date('H:i', strtotime($conflict['start_time'])) . ' - ' . date('H:i d/m/Y', strtotime($conflict['end_time']));
+                    throw new Exception("Trùng lịch chiếu! {$conflict['room_name']} đã có suất chiếu phim \"{$conflictMovie}\" (#{$conflict['id']}) trong khung giờ {$conflictWindow}.");
                 }
             }
 
@@ -313,6 +342,12 @@ class ShowModel extends BaseModel
             $roomModel = new RoomModel();
             if (empty($roomModel->getRoomSeats($roomId))) {
                 $roomModel->generateDefaultSeatsForRoom($roomId);
+            }
+
+            // Nếu đổi sang phòng mới (khi chưa có đơn active), xóa show_seats của phòng cũ
+            if ($roomId !== $oldRoomId) {
+                $this->db->prepare("DELETE FROM bookings WHERE show_id = :show_id AND status IN ('cancelled', 'expired')")->execute(['show_id' => $showId]);
+                $this->db->prepare("DELETE FROM show_seats WHERE show_id = :show_id")->execute(['show_id' => $showId]);
             }
 
             $stmtInsertMissing = $this->db->prepare("
@@ -571,7 +606,7 @@ class ShowModel extends BaseModel
             }
 
             $sql = "UPDATE show_seats
-                    SET status = 'available', held_by_user_id = NULL, hold_expires_at = NULL, updated_at = NOW()
+                    SET status = 'available', held_by_user_id = NULL, held_by_token = NULL, hold_expires_at = NULL, updated_at = NOW()
                     WHERE status = 'held' AND hold_expires_at IS NOT NULL AND hold_expires_at <= NOW()";
             $params = [];
             if ($showId !== null) {
@@ -610,11 +645,67 @@ class ShowModel extends BaseModel
     }
 
     /**
+     * Thuật toán kiểm tra ghế: không để ghế cô lập (single empty seat) trong cùng hàng.
+     */
+    public function validateNoIsolatedSeats(int $showId, array $selectedShowSeatIds): ?string
+    {
+        if (count($selectedShowSeatIds) === 0) {
+            return null;
+        }
+
+        $sql = "SELECT ss.id AS show_seat_id, ss.status, s.row_label, s.seat_number, s.seat_code,
+                   ss.held_by_user_id, ss.hold_expires_at
+            FROM show_seats ss
+            INNER JOIN seats s ON s.id = ss.seat_id
+            WHERE ss.show_id = :show_id
+            ORDER BY s.row_label ASC, s.seat_number ASC";
+        $stmt = $this->db->prepare($sql);
+        $stmt->execute(['show_id' => $showId]);
+        $allSeats = $stmt->fetchAll();
+
+        if (!$allSeats) {
+            return null;
+        }
+
+        $selectedSet = array_flip(array_map('intval', $selectedShowSeatIds));
+        $rows = [];
+        foreach ($allSeats as $seat) {
+            $rows[$seat['row_label']][] = $seat;
+        }
+
+        foreach ($rows as $rowLabel => $seatsInRow) {
+            $statusLine = [];
+            $codes = [];
+            foreach ($seatsInRow as $seat) {
+                $sid = (int) $seat['show_seat_id'];
+                $isSelected = isset($selectedSet[$sid]);
+                $isBooked = $seat['status'] === 'booked';
+                $isHeldValid = $seat['status'] === 'held'
+                    && !empty($seat['hold_expires_at'])
+                    && strtotime($seat['hold_expires_at']) > time();
+                $occupied = $isBooked || $isHeldValid || $isSelected;
+                $statusLine[] = $occupied ? 1 : 0;
+                $codes[] = $seat['seat_code'];
+            }
+
+            $n = count($statusLine);
+            for ($i = 1; $i < $n - 1; $i++) {
+                if ($statusLine[$i] === 0 && $statusLine[$i - 1] === 1 && $statusLine[$i + 1] === 1) {
+                    return "Không được để ghế cô lập. Ghế {$codes[$i]} (hàng {$rowLabel}) sẽ bị kẹp giữa 2 ghế đã chọn/đã đặt. Vui lòng chọn ghế liền kề hoặc bỏ ghế tạo khoảng trống.";
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Nghiệp vụ #2: Khi giữ ghế, dùng DB transaction + SELECT ... FOR UPDATE,
      * chỉ giữ nếu status='available' (hoặc đang được giữ bởi chính user đó); đặt hold_expires_at.
      */
-    public function holdSeats(int $showId, array $showSeatIds, int $userId, int $holdMinutes = 10): array
+    public function holdSeats(int $showId, array $showSeatIds, int $userId, int $holdMinutes = 10, string $clientToken = ''): array
     {
+        $clientToken = substr(trim($clientToken), 0, 64);
         $showSeatIds = array_values(array_unique(array_filter(
             array_map(
                 static function ($seatId): int {
@@ -626,7 +717,7 @@ class ShowModel extends BaseModel
                 },
                 $showSeatIds
             ),
-            static fn (int $seatId): bool => $seatId > 0
+            static fn(int $seatId): bool => $seatId > 0
         )));
 
         if (!$showSeatIds) {
@@ -667,20 +758,94 @@ class ShowModel extends BaseModel
             }
 
             foreach ($seats as $seat) {
-                if ($seat['status'] !== 'available') {
+                $isAvailable = $seat['status'] === 'available';
+                $isHeldBySameSession = false;
+                if ($seat['status'] === 'held') {
+                    if ($clientToken !== '' && !empty($seat['held_by_token'])) {
+                        $isHeldBySameSession = ($seat['held_by_token'] === $clientToken);
+                    } else {
+                        $isHeldBySameSession = ((int) $seat['held_by_user_id'] === $userId);
+                    }
+                }
+                if (!$isAvailable && !$isHeldBySameSession) {
                     throw new Exception("Ghế {$seat['seat_code']} đã có người chọn hoặc không còn trống.");
                 }
+            }
+
+            // Thuật toán ghế: không cho phép tạo ghế cô lập
+            $isolationError = $this->validateNoIsolatedSeats($showId, $showSeatIds);
+            if ($isolationError !== null) {
+                throw new Exception($isolationError);
+            }
+
+            // Nhả các ghế khác trong cùng suất chiếu mà user/tab này vừa click chọn tạm trên sơ đồ nhưng đã bỏ tích (chưa nằm trong đơn pending nào)
+            $sqlReleaseUnselected = "
+                UPDATE show_seats ss
+                LEFT JOIN booking_details bd ON bd.show_seat_id = ss.id
+                LEFT JOIN bookings b ON b.id = bd.booking_id AND b.status = 'pending'
+                SET ss.status = 'available', ss.held_by_user_id = NULL, ss.held_by_token = NULL, ss.hold_expires_at = NULL, ss.updated_at = NOW()
+                WHERE ss.show_id = ?
+                  AND ss.status = 'held'
+                  AND ss.held_by_user_id = ?
+                  AND ss.id NOT IN ({$placeholders})
+                  AND b.id IS NULL
+            ";
+            $this->db->prepare($sqlReleaseUnselected)->execute(array_merge([$showId, $userId], array_map('intval', $showSeatIds)));
+
+            // Nếu chính user này đang giữ ghế trong một đơn pending cũ chưa thanh toán, chuyển đơn cũ đó sang expired để giải phóng show_seat_id
+            $stmtOldPending = $this->db->prepare("
+                SELECT DISTINCT b.id
+                FROM bookings b
+                INNER JOIN booking_details bd ON bd.booking_id = b.id
+                WHERE b.user_id = ? AND b.status = 'pending' AND bd.show_seat_id IN ({$placeholders})
+                FOR UPDATE
+            ");
+            $stmtOldPending->execute(array_merge([$userId], array_map('intval', $showSeatIds)));
+            $oldPendingIds = array_values(array_unique(array_map('intval', $stmtOldPending->fetchAll(\PDO::FETCH_COLUMN))));
+            if (!empty($oldPendingIds)) {
+                $oldPh = implode(',', array_fill(0, count($oldPendingIds), '?'));
+                $this->db->prepare("UPDATE bookings SET status = 'expired', updated_at = NOW() WHERE id IN ({$oldPh})")->execute($oldPendingIds);
+                $this->db->prepare("
+                    UPDATE show_seats ss
+                    INNER JOIN booking_details bd ON bd.show_seat_id = ss.id
+                    SET ss.status = 'available', ss.held_by_user_id = NULL, ss.hold_expires_at = NULL, ss.updated_at = NOW()
+                    WHERE bd.booking_id IN ({$oldPh}) AND ss.status = 'held'
+                ")->execute($oldPendingIds);
+                $this->db->prepare("
+                    UPDATE concessions c
+                    INNER JOIN (
+                        SELECT concession_id, SUM(quantity) AS quantity
+                        FROM booking_concessions
+                        WHERE booking_id IN ({$oldPh})
+                        GROUP BY concession_id
+                    ) expired_items ON expired_items.concession_id = c.id
+                    SET c.stock = c.stock + expired_items.quantity, c.updated_at = NOW()
+                ")->execute($oldPendingIds);
+                $this->db->prepare("
+                    UPDATE coupons c
+                    INNER JOIN (
+                        SELECT coupon_id, COUNT(*) AS usage_count
+                        FROM coupon_usages
+                        WHERE booking_id IN ({$oldPh})
+                        GROUP BY coupon_id
+                    ) expired_usage ON expired_usage.coupon_id = c.id
+                    SET c.used_count = GREATEST(c.used_count - expired_usage.usage_count, 0),
+                        c.updated_at = NOW()
+                ")->execute($oldPendingIds);
+                $this->db->prepare("DELETE FROM coupon_usages WHERE booking_id IN ({$oldPh})")->execute($oldPendingIds);
+                $this->db->prepare("DELETE FROM booking_details WHERE booking_id IN ({$oldPh})")->execute($oldPendingIds);
             }
 
             $holdMinutes = max(1, min(30, $holdMinutes));
             $sqlUpdate = "UPDATE show_seats
                           SET status = 'held',
                               held_by_user_id = ?,
+                              held_by_token = ?,
                               hold_expires_at = DATE_ADD(NOW(), INTERVAL {$holdMinutes} MINUTE),
                               updated_at = NOW()
                           WHERE show_id = ? AND id IN ({$placeholders})";
 
-            $updateParams = array_merge([$userId, $showId], array_map('intval', $showSeatIds));
+            $updateParams = array_merge([$userId, $clientToken !== '' ? $clientToken : null, $showId], array_map('intval', $showSeatIds));
             $stmtUpdate = $this->db->prepare($sqlUpdate);
             $stmtUpdate->execute($updateParams);
 
@@ -691,5 +856,184 @@ class ShowModel extends BaseModel
             throw $e;
         }
     }
-}
 
+    /**
+     * Khóa/nhả ghế tức thời (Realtime Seat Lock) khi người dùng click chọn ghế trên sơ đồ.
+     * Hỗ trợ cả clientToken riêng cho từng tab trình duyệt để khi test trên 2 tab (kể cả cùng 1 tài khoản)
+     * vẫn thấy ghế bị khóa thời gian thực ở tab còn lại.
+     */
+    public function toggleRealtimeSeatSelection(
+        int $showId,
+        int $showSeatId,
+        int $userId,
+        string $action = 'select',
+        int $holdMinutes = 10,
+        string $clientToken = ''
+    ): array {
+        $this->releaseExpiredHeldSeats($showId);
+        $clientToken = substr(trim($clientToken), 0, 64);
+
+        $this->db->beginTransaction();
+        try {
+            $stmtShow = $this->db->prepare("
+                SELECT id FROM shows
+                WHERE id = :show_id AND status IN ('scheduled', 'selling') AND start_time > NOW()
+                FOR UPDATE
+            ");
+            $stmtShow->execute(['show_id' => $showId]);
+            if (!$stmtShow->fetchColumn()) {
+                throw new Exception('Suất chiếu không còn mở bán hoặc đã bắt đầu.');
+            }
+
+            $stmtSeat = $this->db->prepare("
+                SELECT ss.*, s.seat_code
+                FROM show_seats ss
+                INNER JOIN seats s ON s.id = ss.seat_id
+                WHERE ss.id = :ssid AND ss.show_id = :show_id
+                FOR UPDATE
+            ");
+            $stmtSeat->execute(['ssid' => $showSeatId, 'show_id' => $showId]);
+            $seat = $stmtSeat->fetch();
+            if (!$seat) {
+                throw new Exception('Ghế không tồn tại trong suất chiếu này.');
+            }
+
+            $isSameHolder = false;
+            if ($seat['status'] === 'held') {
+                if ($clientToken !== '' && !empty($seat['held_by_token'])) {
+                    $isSameHolder = ($seat['held_by_token'] === $clientToken);
+                } else {
+                    $isSameHolder = ((int) $seat['held_by_user_id'] === $userId);
+                }
+            }
+
+            if ($action === 'release') {
+                if ($seat['status'] === 'held' && $isSameHolder) {
+                    $stmtInPending = $this->db->prepare("
+                        SELECT 1 FROM booking_details bd
+                        INNER JOIN bookings b ON b.id = bd.booking_id
+                        WHERE bd.show_seat_id = :ssid AND b.status = 'pending'
+                        LIMIT 1
+                    ");
+                    $stmtInPending->execute(['ssid' => $showSeatId]);
+                    if (!$stmtInPending->fetchColumn()) {
+                        $this->db->prepare("
+                            UPDATE show_seats
+                            SET status = 'available', held_by_user_id = NULL, held_by_token = NULL, hold_expires_at = NULL, updated_at = NOW()
+                            WHERE id = :ssid
+                        ")->execute(['ssid' => $showSeatId]);
+                    }
+                }
+                $this->db->commit();
+                return [
+                    'seat_id' => $showSeatId,
+                    'seat_code' => $seat['seat_code'],
+                    'action' => 'released',
+                ];
+            }
+
+            // Nếu action === 'select'
+            if ($seat['status'] === 'booked' || $seat['status'] === 'blocked') {
+                throw new Exception("Ghế {$seat['seat_code']} đã được đặt hoặc không khả dụng.");
+            }
+            if ($seat['status'] === 'held' && !$isSameHolder) {
+                throw new Exception("Ghế {$seat['seat_code']} vừa được người khác chọn. Vui lòng chọn ghế khác!");
+            }
+
+            // Kiểm tra ghế có đang được chọn trong một nhóm đặt vé đang mở không
+            try {
+                $stmtGroupTaken = $this->db->prepare("
+                    SELECT 1 FROM group_seat_assignments ga
+                    INNER JOIN group_bookings gb ON gb.id = ga.group_id
+                    WHERE ga.show_seat_id = :ssid
+                      AND gb.status IN ('open', 'pending_payment')
+                      AND gb.expires_at > NOW()
+                    LIMIT 1
+                ");
+                $stmtGroupTaken->execute(['ssid' => $showSeatId]);
+                if ($stmtGroupTaken->fetchColumn()) {
+                    throw new Exception("Ghế {$seat['seat_code']} đang được chọn trong một nhóm đặt vé.");
+                }
+            } catch (\PDOException $e) {
+                // Bỏ qua nếu bảng group_bookings chưa được tạo
+            }
+
+            $holdMinutes = max(1, min(30, $holdMinutes));
+            $this->db->prepare("
+                UPDATE show_seats
+                SET status = 'held',
+                    held_by_user_id = :uid,
+                    held_by_token = :token,
+                    hold_expires_at = DATE_ADD(NOW(), INTERVAL {$holdMinutes} MINUTE),
+                    updated_at = NOW()
+                WHERE id = :ssid
+            ")->execute([
+                'uid' => $userId,
+                'token' => $clientToken !== '' ? $clientToken : null,
+                'ssid' => $showSeatId,
+            ]);
+
+            $this->db->commit();
+            return [
+                'seat_id' => $showSeatId,
+                'seat_code' => $seat['seat_code'],
+                'action' => 'selected',
+            ];
+        } catch (\Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Lấy trạng thái sơ đồ ghế thời gian thực để đồng bộ liên tục giữa các trình duyệt/tab đang mở cùng suất chiếu
+     */
+    public function getRealtimeSeatStatuses(int $showId, int $currentUserId, string $clientToken = ''): array
+    {
+        $this->releaseExpiredHeldSeats($showId);
+        $clientToken = substr(trim($clientToken), 0, 64);
+
+        $stmt = $this->db->prepare("
+            SELECT ss.id, ss.status, ss.held_by_user_id, ss.held_by_token, ss.hold_expires_at,
+                   GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), ss.hold_expires_at)) AS remaining_seconds,
+                   s.seat_code, st.name AS seat_type_name, ss.price,
+                   EXISTS(
+                       SELECT 1 FROM booking_details bd
+                       INNER JOIN bookings b ON b.id = bd.booking_id
+                       WHERE bd.show_seat_id = ss.id AND b.status = 'pending'
+                   ) AS in_pending_booking
+            FROM show_seats ss
+            INNER JOIN seats s ON s.id = ss.seat_id
+            INNER JOIN seat_types st ON st.id = s.seat_type_id
+            WHERE ss.show_id = :show_id
+            ORDER BY s.row_label ASC, s.seat_number ASC
+        ");
+        $stmt->execute(['show_id' => $showId]);
+        $rows = $stmt->fetchAll();
+
+        $result = [];
+        foreach ($rows as $r) {
+            $isMine = false;
+            if ($r['status'] === 'held') {
+                if ($clientToken !== '' && !empty($r['held_by_token'])) {
+                    $isMine = ($r['held_by_token'] === $clientToken);
+                } elseif (empty($r['held_by_token'])) {
+                    $isMine = ((int) $r['held_by_user_id'] === $currentUserId);
+                }
+            }
+            $result[] = [
+                'id' => (int) $r['id'],
+                'seat_code' => $r['seat_code'],
+                'seat_type_name' => $r['seat_type_name'],
+                'price' => (float) $r['price'],
+                'status' => $r['status'],
+                'is_mine' => $isMine,
+                'in_pending_booking' => (bool) $r['in_pending_booking'],
+                'remaining_seconds' => $r['status'] === 'held' ? (int) $r['remaining_seconds'] : 0,
+            ];
+        }
+        return $result;
+    }
+}

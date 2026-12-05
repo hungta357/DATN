@@ -5,9 +5,14 @@ namespace App\Controllers;
 use App\Core\BaseController;
 use App\Models\BookingModel;
 use App\Models\EngagementModel;
+use App\Models\GroupBookingModel;
+use App\Models\IncidentModel;
 use App\Models\MovieModel;
+use App\Models\MaintenanceModel;
 use App\Models\RoomModel;
 use App\Models\ShowModel;
+use App\Models\StaffShiftModel;
+use App\Models\TicketSecurityModel;
 use App\Models\UserModel;
 
 class AdminController extends BaseController
@@ -27,9 +32,20 @@ class AdminController extends BaseController
 
         $tab = $_GET['tab'] ?? ($isStaff ? 'bookings' : 'overview');
 
-        if ($isStaff && $tab !== 'bookings') {
+        // Staff chỉ được vào các phân hệ nghiệp vụ được cấp quyền.
+        if ($isStaff && !in_array($tab, ['bookings', 'maintenance', 'incidents', 'shifts'], true)) {
             $this->redirect('?route=admin&tab=bookings');
         }
+
+        $maintenanceModel = new MaintenanceModel();
+        $groupBookingModel = new GroupBookingModel();
+        $isMaintenanceTab = $tab === 'maintenance';
+        $isIncidentTab = $tab === 'incidents';
+        $isShiftTab = $tab === 'shifts';
+        $isBookingTab = $tab === 'bookings';
+        $incidentModel = new IncidentModel();
+        $shiftModel = new StaffShiftModel();
+        $ticketSecurityModel = new TicketSecurityModel();
 
         // Đảm bảo các bộ phim đang chiếu đều có suất chiếu mở bán để khách có thể đặt vé ngay
         if ($isAdmin) {
@@ -58,6 +74,7 @@ class AdminController extends BaseController
             'isStaff' => $isStaff,
             'cinemaInfo' => $userModel->getCinemaInfo(),
             'overviewStats' => $isAdmin ? $bookingModel->getOverviewStats() : [],
+            'analytics' => $isAdmin ? $bookingModel->getDetailedAnalytics() : [],
             'users' => $isAdmin ? $userModel->getAllUsersWithRoles() : [],
             'movies' => $isAdmin ? $movieModel->getAllMoviesWithGenres() : [],
             'editMovie' => $editMovie,
@@ -69,22 +86,33 @@ class AdminController extends BaseController
             'bookings' => $bookingModel->getAllBookings(),
             'concessions' => $isAdmin ? $engagementModel->getAllConcessions() : [],
             'coupons' => $isAdmin ? $engagementModel->getAllCoupons() : [],
-            'contactMessages' => $isAdmin && $tab === 'contacts' ? $engagementModel->getAllContactMessages() : [],
+            'maintenanceReports' => $isMaintenanceTab ? $maintenanceModel->getReports(
+                (int) $currentUser['id'],
+                $isAdmin,
+                [
+                    'room_id' => isset($_GET['maintenance_room']) && is_scalar($_GET['maintenance_room']) ? (string) $_GET['maintenance_room'] : '',
+                    'severity' => isset($_GET['maintenance_severity']) && is_string($_GET['maintenance_severity']) ? $_GET['maintenance_severity'] : '',
+                    'status' => isset($_GET['maintenance_status']) && is_string($_GET['maintenance_status']) ? $_GET['maintenance_status'] : '',
+                ]
+            ) : [],
+            'maintenanceCategories' => $isMaintenanceTab ? $maintenanceModel->getCategories() : [],
+            'maintenanceRooms' => $isMaintenanceTab ? $maintenanceModel->getRooms() : [],
+            'maintenanceSeats' => $isMaintenanceTab ? $maintenanceModel->getSeats() : [],
+            'maintenanceStaff' => $isMaintenanceTab && $isAdmin ? $maintenanceModel->getAssignableStaff() : [],
+            'maintenanceStats' => $isMaintenanceTab && $isAdmin ? $maintenanceModel->getMonthlyStats() : [],
+            'groupBookings' => $tab === 'groups' && $isAdmin ? $groupBookingModel->getAllGroupsForAdmin() : [],
+            // Nhân viên chỉ nhận các khiếu nại được phân công; Admin xem toàn bộ.
+            'incidentReports' => $isIncidentTab ? $incidentModel->getReports(
+                (int) $currentUser['id'],
+                $isAdmin,
+                $isStaff
+            ) : [],
+            'incidentStaff' => $isIncidentTab && $isAdmin ? $incidentModel->getAssignableStaff() : [],
+            'shifts' => $isShiftTab ? $shiftModel->getShifts((int) $currentUser['id'], $isAdmin) : [],
+            'shiftStaff' => $isShiftTab && $isAdmin ? $shiftModel->getAssignableStaff() : [],
+            'shiftRooms' => $isShiftTab && $isAdmin ? $shiftModel->getActiveRooms() : [],
+            'scanAlerts' => $isBookingTab ? $ticketSecurityModel->getAnomalyLogs() : [],
         ], 'layouts/admin');
-    }
-
-    public function updateContactMessage(): void
-    {
-        $this->requireRole(['admin']);
-        $id = (int) ($_POST['message_id'] ?? 0);
-        $status = $_POST['status'] ?? 'new';
-        if ($id <= 0 || !in_array($status, ['new', 'processing', 'replied', 'closed'], true)) {
-            $this->setFlash('danger', 'Thông tin phản hồi không hợp lệ.');
-            $this->redirect('?route=admin&tab=contacts');
-        }
-        (new EngagementModel())->updateContactMessageStatus($id, $status, trim($_POST['admin_reply'] ?? ''));
-        $this->setFlash('success', 'Đã cập nhật trạng thái và phản hồi khách hàng.');
-        $this->redirect('?route=admin&tab=contacts');
     }
 
     public function changeAdminPassword(): void
@@ -172,19 +200,7 @@ class AdminController extends BaseController
         $slug = trim($_POST['slug'] ?? '') ?: ($baseSlug . '-' . rand(100, 999));
 
         $posterPath = trim($_POST['poster_path'] ?? '');
-
-        // Chỉ chấp nhận link online hoặc đường dẫn bắt đầu bằng /public/ hoặc public/
-        if ($posterPath !== '') {
-            if (
-                !str_starts_with($posterPath, 'http://') &&
-                !str_starts_with($posterPath, 'https://') &&
-                !str_starts_with($posterPath, '/public/') &&
-                !str_starts_with($posterPath, 'public/')
-            ) {
-                // Nếu chỉ ghi tên file thì tự thêm đường dẫn
-                $posterPath = 'public/images/posters/' . ltrim($posterPath, '/');
-            }
-        } else {
+        if ($posterPath !== '' && !str_starts_with($posterPath, 'http://') && !str_starts_with($posterPath, 'https://') && !str_starts_with($posterPath, 'public/') && !is_file(__DIR__ . '/../../' . ltrim($posterPath, '/'))) {
             $posterPath = 'public/images/posters/dune-part-two.svg';
         }
 
@@ -201,7 +217,7 @@ class AdminController extends BaseController
             'title' => $title,
             'title_vi' => trim($_POST['title_vi'] ?? '') ?: null,
             'overview' => trim($_POST['overview'] ?? '') ?: null,
-            'poster_path' => $posterPath,
+            'poster_path' => $posterPath ?: 'public/images/posters/dune-part-two.svg',
             'trailer_url' => trim($_POST['trailer_url'] ?? '') ?: null,
             'release_date' => $releaseDate,
             'runtime' => max(30, (int) ($_POST['runtime'] ?? 120)),
@@ -447,9 +463,9 @@ class AdminController extends BaseController
             $movieId = (int) ($_POST['movie_id'] ?? $existing['movie_id']);
             $roomId = (int) ($_POST['room_id'] ?? $existing['room_id']);
             $basePrice = (float) ($_POST['base_price'] ?? $existing['base_price']);
-            $status = in_array($_POST['status'] ?? '', ['scheduled', 'selling', 'closed', 'cancelled'], true)
+            $status = in_array($_POST['status'] ?? '', ['scheduled', 'selling', 'completed', 'cancelled'], true)
                 ? $_POST['status']
-                : $existing['status'];
+                : (($_POST['status'] ?? '') === 'closed' ? 'completed' : $existing['status']);
 
             $startTimeInput = $_POST['start_time'] ?? $existing['start_time'];
             $startTimestamp = is_string($startTimeInput) ? strtotime($startTimeInput) : false;
@@ -512,23 +528,7 @@ class AdminController extends BaseController
 
     public function checkInTicket(): void
     {
-        $this->requireRole(['admin', 'staff']);
-        $ticketCodeInput = $_POST['ticket_code'] ?? '';
-        $ticketCode = is_string($ticketCodeInput) ? trim($ticketCodeInput) : '';
-
-        try {
-            if ($ticketCode === '') {
-                throw new \InvalidArgumentException('Vui lòng nhập mã vé cần soát.');
-            }
-
-            $bookingModel = new BookingModel();
-            $ticket = $bookingModel->checkInTicketByCode($ticketCode);
-            $this->setFlash('success', "Soát vé thành công! Mã vé: {$ticket['ticket_code']} | Phim: {$ticket['movie_title']} | Phòng: {$ticket['room_name']} | Ghế: {$ticket['seat_code']}");
-        } catch (\Throwable $e) {
-            $this->setFlash('danger', $e->getMessage());
-        }
-
-        $this->redirect('?route=admin&tab=bookings');
+        (new TicketSecurityController())->checkIn();
     }
 
     public function saveConcession(): void

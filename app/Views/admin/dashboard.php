@@ -152,10 +152,6 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                                 <input type="text" name="name" value="<?= htmlspecialchars($cinemaInfo['name']) ?>" class="form-control form-control-sm" required>
                             </div>
                             <div class="mb-2">
-                                <label class="form-label small">Đường dẫn logo rạp (URL hoặc đường dẫn trong public/)</label>
-                                <input type="text" name="logo" value="<?= htmlspecialchars($cinemaInfo['logo'] ?? '') ?>" class="form-control form-control-sm" placeholder="public/images/logo.png">
-                            </div>
-                            <div class="mb-2">
                                 <label class="form-label small">Địa chỉ</label>
                                 <input type="text" name="address" value="<?= htmlspecialchars($cinemaInfo['address']) ?>" class="form-control form-control-sm" required>
                             </div>
@@ -167,11 +163,10 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                                 <label class="form-label small">Email</label>
                                 <input type="email" name="email" value="<?= htmlspecialchars($cinemaInfo['email'] ?? '') ?>" class="form-control form-control-sm">
                             </div>
-                            <div class="mb-2"><label class="form-label small">Giới thiệu rạp</label><textarea name="description" rows="3" class="form-control form-control-sm"><?= htmlspecialchars($cinemaInfo['description'] ?? '') ?></textarea></div>
-                            <div class="mb-2"><label class="form-label small">Giờ hoạt động</label><input name="opening_hours" class="form-control form-control-sm" value="<?= htmlspecialchars($cinemaInfo['opening_hours'] ?? '08:00 - 23:00') ?>" placeholder="08:00 - 23:00"></div>
-                            <div class="mb-2"><label class="form-label small">Tiện ích tại rạp</label><textarea name="facilities" rows="2" class="form-control form-control-sm" placeholder="Bãi đỗ xe, Wifi, quầy bắp nước..."><?= htmlspecialchars($cinemaInfo['facilities'] ?? '') ?></textarea></div>
-                            <div class="mb-2"><label class="form-label small">Website</label><input type="url" name="website" class="form-control form-control-sm" value="<?= htmlspecialchars($cinemaInfo['website'] ?? '') ?>"></div>
-                            <div class="mb-3"><label class="form-label small">Link Google Maps</label><input type="url" name="map_url" class="form-control form-control-sm" value="<?= htmlspecialchars($cinemaInfo['map_url'] ?? '') ?>"></div>
+                            <div class="mb-3">
+                                <label class="form-label small">Giới thiệu rạp</label>
+                                <textarea name="description" rows="3" class="form-control form-control-sm"><?= htmlspecialchars($cinemaInfo['description'] ?? '') ?></textarea>
+                            </div>
                             <button type="submit" class="btn btn-beta-buy btn-sm w-100">Lưu Thông Tin Rạp</button>
                         </form>
                     </div>
@@ -563,16 +558,16 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                         <?php endif; ?>
                     </div>
                     <div class="card-body">
-                        <form method="POST" action="?route=<?= $editingShow ? 'admin/show/update' : 'admin/show/save' ?>">
+                        <form method="POST" action="?route=<?= $editingShow ? 'admin/show/update' : 'admin/show/save' ?>" id="adminShowForm">
                             <input type="hidden" name="_token" value="<?= $csrfToken ?>">
                             <?php if ($editingShow): ?>
                                 <input type="hidden" name="show_id" value="<?= (int) $editingShow['id'] ?>">
                             <?php endif; ?>
                             <div class="mb-2">
                                 <label class="form-label small">Chọn Phim *</label>
-                                <select name="movie_id" class="form-select form-select-sm" required>
+                                <select name="movie_id" id="adminShowMovieSelect" class="form-select form-select-sm" required>
                                     <?php foreach ($movies as $m): ?>
-                                        <option value="<?= (int) $m['id'] ?>" <?= ((int) ($editingShow['movie_id'] ?? 0) === (int) $m['id']) ? 'selected' : '' ?>>
+                                        <option value="<?= (int) $m['id'] ?>" data-runtime="<?= max(60, (int) ($m['runtime'] ?? 120)) ?>" <?= ((int) ($editingShow['movie_id'] ?? 0) === (int) $m['id']) ? 'selected' : '' ?>>
                                             <?= htmlspecialchars($m['title_vi'] ?: $m['title']) ?> (<?= (int) $m['runtime'] ?>p)
                                         </option>
                                     <?php endforeach; ?>
@@ -580,7 +575,7 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                             </div>
                             <div class="mb-2">
                                 <label class="form-label small">Chọn Phòng Chiếu *</label>
-                                <select name="room_id" class="form-select form-select-sm" required>
+                                <select name="room_id" id="adminShowRoomSelect" class="form-select form-select-sm" required>
                                     <?php foreach ($rooms as $r): ?>
                                         <option value="<?= (int) $r['id'] ?>" <?= ((int) ($editingShow['room_id'] ?? 0) === (int) $r['id']) ? 'selected' : '' ?>>
                                             <?= htmlspecialchars($r['name']) ?> (<?= (int) $r['capacity'] ?> ghế)
@@ -594,10 +589,14 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                                 $defaultStartVal = date('Y-m-d\TH:i', strtotime('+2 hours'));
                                 if (!empty($editingShow['start_time'])) {
                                     $editTs = strtotime($editingShow['start_time']);
-                                    $defaultStartVal = date('Y-m-d\TH:i', $editTs > $nowTs ? $editTs : strtotime('+2 hours'));
+                                    if ($editTs !== false) {
+                                        $defaultStartVal = date('Y-m-d\TH:i', $editTs);
+                                    }
                                 }
                                 ?>
-                                <input type="datetime-local" name="start_time" value="<?= $defaultStartVal ?>" class="form-control form-control-sm" required>
+                                <input type="datetime-local" name="start_time" id="adminShowStartTime" value="<?= $defaultStartVal ?>" class="form-control form-control-sm" required>
+                                <div class="form-text small" id="adminShowEndTimePreview"></div>
+                                <div class="alert alert-danger py-1 px-2 mt-2 mb-0 small d-none" id="adminShowOverlapWarning"></div>
                             </div>
                             <div class="mb-2">
                                 <label class="form-label small">Giá vé cơ bản (VNĐ) *</label>
@@ -607,7 +606,7 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                                 <div class="mb-3">
                                     <label class="form-label small">Trạng thái suất chiếu</label>
                                     <select name="status" class="form-select form-select-sm">
-                                        <?php foreach (['selling' => 'Đang mở bán (selling)', 'scheduled' => 'Lên lịch (scheduled)', 'closed' => 'Đóng bán (closed)', 'cancelled' => 'Đã hủy (cancelled)'] as $st => $lbl): ?>
+                                        <?php foreach (['selling' => 'Đang mở bán (selling)', 'scheduled' => 'Lên lịch (scheduled)', 'completed' => 'Đã đóng / Hoàn tất (completed)', 'cancelled' => 'Đã hủy (cancelled)'] as $st => $lbl): ?>
                                             <option value="<?= $st ?>" <?= ($editingShow['status'] ?? '') === $st ? 'selected' : '' ?>><?= $lbl ?></option>
                                         <?php endforeach; ?>
                                     </select>
@@ -659,7 +658,10 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                                             <td class="ps-3">#<?= (int) $sh['id'] ?></td>
                                             <td class="fw-semibold"><?= htmlspecialchars($sh['title_vi'] ?: $sh['movie_title']) ?></td>
                                             <td><?= htmlspecialchars($sh['room_name']) ?></td>
-                                            <td><?= date('H:i d/m/Y', $shTs) ?></td>
+                                            <td>
+                                                <div><?= date('H:i', $shTs) ?> - <?= !empty($sh['end_time']) ? date('H:i', strtotime($sh['end_time'])) : '' ?></div>
+                                                <div class="text-muted" style="font-size:11px;"><?= date('d/m/Y', $shTs) ?></div>
+                                            </td>
                                             <td class="text-danger fw-bold"><?= number_format((float) $sh['base_price']) ?>đ</td>
                                             <td><?= (int) $sh['available_seats'] ?> / <?= (int) $sh['total_seats'] ?></td>
                                             <td>
@@ -695,8 +697,569 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                 </div>
             </div>
         </div>
+        <?php
+        $activeRoomShowsJson = json_encode(array_values(array_map(static function (array $sh): array {
+            return [
+                'id' => (int) $sh['id'],
+                'room_id' => (int) $sh['room_id'],
+                'room_name' => (string) ($sh['room_name'] ?? ''),
+                'movie_title' => (string) (($sh['title_vi'] ?? '') ?: ($sh['movie_title'] ?? '')),
+                'start_ts' => strtotime((string) $sh['start_time']) * 1000,
+                'end_ts' => strtotime((string) $sh['end_time']) * 1000,
+                'start_label' => date('H:i', strtotime((string) $sh['start_time'])),
+                'end_label' => date('H:i d/m/Y', strtotime((string) $sh['end_time'])),
+                'status' => (string) ($sh['status'] ?? ''),
+            ];
+        }, array_filter($shows, static fn(array $s): bool => ($s['status'] ?? '') !== 'cancelled'))), JSON_UNESCAPED_UNICODE);
+        ?>
+        <script>
+        (function () {
+            const existingShows = <?= $activeRoomShowsJson ?>;
+            const currentEditId = <?= (int) ($editingShow['id'] ?? 0) ?>;
+            const form = document.getElementById('adminShowForm');
+            const movieSelect = document.getElementById('adminShowMovieSelect');
+            const roomSelect = document.getElementById('adminShowRoomSelect');
+            const startInput = document.getElementById('adminShowStartTime');
+            const endPreview = document.getElementById('adminShowEndTimePreview');
+            const warningBox = document.getElementById('adminShowOverlapWarning');
+
+            if (!form || !movieSelect || !roomSelect || !startInput) return;
+
+            function checkScheduleConflict() {
+                const selectedOpt = movieSelect.options[movieSelect.selectedIndex];
+                const runtimeMin = Math.max(60, parseInt(selectedOpt?.getAttribute('data-runtime') || '120', 10));
+                const roomId = parseInt(roomSelect.value || '0', 10);
+                const startVal = startInput.value;
+                if (!startVal) {
+                    if (endPreview) endPreview.textContent = '';
+                    if (warningBox) warningBox.classList.add('d-none');
+                    return true;
+                }
+
+                const startMs = new Date(startVal).getTime();
+                if (isNaN(startMs)) return true;
+                const endMs = startMs + runtimeMin * 60 * 1000;
+                const endDate = new Date(endMs);
+                const pad = n => String(n).padStart(2, '0');
+                if (endPreview) {
+                    endPreview.innerHTML = `Dự kiến kết thúc: <strong>${pad(endDate.getHours())}:${pad(endDate.getMinutes())} ${pad(endDate.getDate())}/${pad(endDate.getMonth() + 1)}/${endDate.getFullYear()}</strong> (${runtimeMin} phút)`;
+                }
+
+                const conflict = existingShows.find(sh =>
+                    sh.id !== currentEditId &&
+                    sh.room_id === roomId &&
+                    sh.start_ts < endMs &&
+                    sh.end_ts > startMs
+                );
+
+                if (conflict) {
+                    const msg = `Trùng lịch chiếu! ${conflict.room_name} đã có suất phim "${conflict.movie_title}" (#${conflict.id}) từ ${conflict.start_label} - ${conflict.end_label}.`;
+                    if (warningBox) {
+                        warningBox.innerHTML = '<i class="bi bi-exclamation-octagon-fill me-1"></i>' + msg;
+                        warningBox.classList.remove('d-none');
+                    }
+                    startInput.setCustomValidity(msg);
+                    return false;
+                } else {
+                    if (warningBox) warningBox.classList.add('d-none');
+                    startInput.setCustomValidity('');
+                    return true;
+                }
+            }
+
+            movieSelect.addEventListener('change', checkScheduleConflict);
+            roomSelect.addEventListener('change', checkScheduleConflict);
+            startInput.addEventListener('input', checkScheduleConflict);
+            startInput.addEventListener('change', checkScheduleConflict);
+            form.addEventListener('submit', function (e) {
+                if (!checkScheduleConflict()) {
+                    e.preventDefault();
+                    startInput.reportValidity();
+                }
+            });
+            checkScheduleConflict();
+        })();
+        </script>
+
+    <?php elseif ($tab === 'groups'): ?>
+        <div class="card border-0 shadow-sm bg-white">
+            <div class="card-header bg-white fw-bold"><i class="bi bi-people me-1"></i>Quản lý đặt vé nhóm</div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead><tr><th>Mã nhóm</th><th>Phim / Suất chiếu</th><th>Người tạo & thành viên</th><th>Thanh toán</th><th>Trạng thái</th><th>Hạn</th></tr></thead>
+                        <tbody>
+                            <?php foreach ($groupBookings as $groupBooking): ?>
+                                <tr>
+                                    <td><code><?= htmlspecialchars($groupBooking['invite_code'], ENT_QUOTES, 'UTF-8') ?></code><br><span class="small text-muted"><?= htmlspecialchars($groupBooking['payment_mode'] === 'split' ? 'Chia tiền' : 'Trả chung', ENT_QUOTES, 'UTF-8') ?></span></td>
+                                    <td><?= htmlspecialchars($groupBooking['movie_title'], ENT_QUOTES, 'UTF-8') ?><br><span class="small text-muted"><?= htmlspecialchars($groupBooking['room_name'], ENT_QUOTES, 'UTF-8') ?> · <?= date('H:i d/m/Y', strtotime($groupBooking['start_time'])) ?></span></td>
+                                    <td><?= htmlspecialchars($groupBooking['creator_name'], ENT_QUOTES, 'UTF-8') ?><br><span class="small text-muted"><?= (int) $groupBooking['member_count'] ?>/<?= (int) $groupBooking['member_limit'] ?>: <?= htmlspecialchars($groupBooking['member_names'], ENT_QUOTES, 'UTF-8') ?></span></td>
+                                    <td>
+                                        <?= $groupBooking['total_amount'] !== null ? number_format((float) $groupBooking['total_amount']) . 'đ' : 'Chưa xác nhận ghế' ?>
+                                        <?php if ($groupBooking['payment_mode'] === 'split' && $groupBooking['status'] === 'pending_payment'): ?>
+                                            <br><span class="small text-muted"><?= (int) $groupBooking['paid_count'] ?>/<?= (int) $groupBooking['member_limit'] ?> đã trả</span>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td><span class="badge <?= $groupBooking['status'] === 'paid' ? 'bg-success' : ($groupBooking['status'] === 'expired' ? 'bg-secondary' : 'bg-warning text-dark') ?>"><?= htmlspecialchars($groupBooking['status'], ENT_QUOTES, 'UTF-8') ?></span></td>
+                                    <td class="small"><?= date('d/m/Y H:i', strtotime($groupBooking['expires_at'])) ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                            <?php if (empty($groupBookings)): ?>
+                                <tr><td colspan="6" class="text-center text-muted py-4">Chưa có đơn đặt vé nhóm.</td></tr>
+                            <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+    <?php elseif ($tab === 'incidents'): ?>
+        <?php
+        $incidentCategories = ['ticket' => 'Vé / check-in', 'service' => 'Dịch vụ', 'safety' => 'An toàn', 'other' => 'Khác'];
+        $incidentStatuses = ['open' => 'Mới tiếp nhận', 'in_review' => 'Đang xử lý', 'resolved' => 'Đã giải quyết', 'rejected' => 'Từ chối'];
+        ?>
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <div>
+                <h4 class="fw-bold mb-1"><i class="bi bi-chat-square-text me-2" style="color:var(--beta-blue)"></i>Quản lý sự cố & khiếu nại vé</h4>
+                <div class="text-muted small">Theo dõi phản ánh gắn với vé, phân công nhân viên và lưu phản hồi.</div>
+            </div>
+            <span class="badge rounded-pill bg-light text-dark border"><?= count($incidentReports ?? []) ?> yêu cầu</span>
+        </div>
+        <?php if (empty($incidentReports)): ?>
+            <div class="card p-4 text-center text-muted">Chưa có yêu cầu khiếu nại được phân công hoặc ghi nhận.</div>
+        <?php endif; ?>
+        <?php foreach ($incidentReports as $incident): ?>
+            <div class="card mb-3">
+                <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <div>
+                        <strong>#<?= (int) $incident['id'] ?> · <?= htmlspecialchars($incident['title'], ENT_QUOTES, 'UTF-8') ?></strong>
+                        <div class="small text-muted">
+                            <?= htmlspecialchars($incidentCategories[$incident['category']] ?? $incident['category'], ENT_QUOTES, 'UTF-8') ?>
+                            <?php if (!empty($incident['ticket_code'])): ?> · Vé <code><?= htmlspecialchars($incident['ticket_code'], ENT_QUOTES, 'UTF-8') ?></code><?php endif; ?>
+                            <?php if (!empty($incident['movie_title'])): ?> · <?= htmlspecialchars($incident['movie_title'], ENT_QUOTES, 'UTF-8') ?><?php endif; ?>
+                        </div>
+                    </div>
+                    <span class="badge <?= $incident['status'] === 'resolved' ? 'bg-success' : ($incident['status'] === 'rejected' ? 'bg-secondary' : 'bg-warning text-dark') ?>">
+                        <?= htmlspecialchars($incidentStatuses[$incident['status']] ?? $incident['status'], ENT_QUOTES, 'UTF-8') ?>
+                    </span>
+                </div>
+                <div class="card-body">
+                    <div class="row small text-muted mb-2">
+                        <div class="col-md-6">Người gửi: <?= htmlspecialchars($incident['reporter_name'], ENT_QUOTES, 'UTF-8') ?></div>
+                        <div class="col-md-6">Phụ trách: <?= htmlspecialchars($incident['assignee_name'] ?? 'Chưa phân công', ENT_QUOTES, 'UTF-8') ?></div>
+                        <div class="col-12">Gửi lúc: <?= date('d/m/Y H:i', strtotime($incident['created_at'])) ?></div>
+                    </div>
+                    <p class="mb-3"><?= nl2br(htmlspecialchars($incident['description'], ENT_QUOTES, 'UTF-8')) ?></p>
+                    <?php if (!empty($isAdmin)): ?>
+                        <form method="POST" action="?route=admin/incidents/assign" class="row g-2 align-items-end border-top pt-3 mb-3">
+                            <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                            <input type="hidden" name="report_id" value="<?= (int) $incident['id'] ?>">
+                            <div class="col-md-8">
+                                <label class="form-label small">Phân công nhân viên</label>
+                                <select name="staff_id" class="form-select form-select-sm" required>
+                                    <option value="">Chọn nhân viên</option>
+                                    <?php foreach ($incidentStaff as $staff): ?>
+                                        <option value="<?= (int) $staff['id'] ?>" <?= (int) $incident['assigned_to'] === (int) $staff['id'] ? 'selected' : '' ?>>
+                                            <?= htmlspecialchars($staff['name'], ENT_QUOTES, 'UTF-8') ?>
+                                        </option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="col-md-4"><button class="btn btn-sm btn-outline-primary w-100">Lưu phân công</button></div>
+                        </form>
+                    <?php endif; ?>
+                    <form method="POST" action="?route=admin/incidents/update" class="row g-2 border-top pt-3">
+                        <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                        <input type="hidden" name="report_id" value="<?= (int) $incident['id'] ?>">
+                        <div class="col-md-3">
+                            <label class="form-label small">Trạng thái</label>
+                            <select name="status" class="form-select form-select-sm" required>
+                                <?php foreach ($incidentStatuses as $value => $label): ?>
+                                    <?php if (!empty($isAdmin) || in_array($value, ['in_review', 'resolved'], true)): ?>
+                                        <option value="<?= $value ?>" <?= $incident['status'] === $value ? 'selected' : '' ?>><?= htmlspecialchars($label, ENT_QUOTES, 'UTF-8') ?></option>
+                                    <?php endif; ?>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-md-7">
+                            <label class="form-label small">Phản hồi / hướng xử lý</label>
+                            <textarea name="resolution" rows="2" maxlength="5000" class="form-control form-control-sm"><?= htmlspecialchars($incident['resolution'] ?? '', ENT_QUOTES, 'UTF-8') ?></textarea>
+                        </div>
+                        <div class="col-md-2 d-flex align-items-end"><button class="btn btn-sm btn-beta-buy w-100">Cập nhật</button></div>
+                    </form>
+                </div>
+            </div>
+        <?php endforeach; ?>
+
+    <?php elseif ($tab === 'shifts'): ?>
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <div>
+                <h4 class="fw-bold mb-1"><i class="bi bi-calendar2-check me-2" style="color:var(--beta-blue)"></i>Quản lý ca trực & phân công nhân viên</h4>
+                <div class="text-muted small">Mỗi nhân viên không thể nhận hai ca có thời gian chồng lấn.</div>
+            </div>
+            <span class="badge rounded-pill bg-light text-dark border"><?= count($shifts ?? []) ?> ca trực</span>
+        </div>
+        <?php if (!empty($isAdmin)): ?>
+            <div class="card mb-4">
+                <div class="card-header fw-bold"><i class="bi bi-person-plus me-1"></i>Tạo ca và phân công nhân viên</div>
+                <div class="card-body">
+                    <form method="POST" action="?route=admin/shifts/create" class="row g-3">
+                        <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                        <div class="col-md-4">
+                            <label class="form-label small">Nhân viên *</label>
+                            <select name="staff_id" class="form-select form-select-sm" required>
+                                <option value="">Chọn nhân viên</option>
+                                <?php foreach ($shiftStaff as $staff): ?>
+                                    <option value="<?= (int) $staff['id'] ?>"><?= htmlspecialchars($staff['name'], ENT_QUOTES, 'UTF-8') ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small">Nhiệm vụ *</label>
+                            <input type="text" name="duty" maxlength="80" class="form-control form-control-sm" required placeholder="Soát vé, quầy dịch vụ...">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small">Phòng (không bắt buộc)</label>
+                            <select name="room_id" class="form-select form-select-sm">
+                                <option value="">Khu vực chung</option>
+                                <?php foreach ($shiftRooms as $room): ?>
+                                    <option value="<?= (int) $room['id'] ?>"><?= htmlspecialchars($room['name'], ENT_QUOTES, 'UTF-8') ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-md-4"><label class="form-label small">Bắt đầu *</label><input type="datetime-local" name="starts_at" min="<?= date('Y-m-d\TH:i') ?>" class="form-control form-control-sm" required></div>
+                        <div class="col-md-4"><label class="form-label small">Kết thúc *</label><input type="datetime-local" name="ends_at" class="form-control form-control-sm" required></div>
+                        <div class="col-md-4"><label class="form-label small">Ghi chú</label><input type="text" name="notes" maxlength="1000" class="form-control form-control-sm" placeholder="Thông tin bàn giao"></div>
+                        <div class="col-12"><button class="btn btn-beta-buy btn-sm"><i class="bi bi-calendar-plus me-1"></i>Lưu ca trực</button></div>
+                    </form>
+                </div>
+            </div>
+        <?php endif; ?>
+        <div class="card">
+            <div class="card-header fw-bold">Lịch ca trực</div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead><tr><th>Nhân viên</th><th>Nhiệm vụ / Phòng</th><th>Thời gian</th><th>Ghi chú</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+                    <tbody>
+                        <?php foreach ($shifts as $shift): ?>
+                            <tr>
+                                <td class="fw-semibold"><?= htmlspecialchars($shift['staff_name'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars($shift['duty'], ENT_QUOTES, 'UTF-8') ?><br><span class="small text-muted"><?= htmlspecialchars($shift['room_name'] ?? 'Khu vực chung', ENT_QUOTES, 'UTF-8') ?></span></td>
+                                <td class="small"><?= date('d/m/Y H:i', strtotime($shift['starts_at'])) ?><br>đến <?= date('d/m/Y H:i', strtotime($shift['ends_at'])) ?></td>
+                                <td class="small"><?= htmlspecialchars($shift['notes'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><span class="badge <?= $shift['status'] === 'completed' ? 'bg-success' : ($shift['status'] === 'cancelled' ? 'bg-secondary' : 'bg-primary') ?>"><?= $shift['status'] === 'scheduled' ? 'Đã xếp lịch' : ($shift['status'] === 'completed' ? 'Hoàn thành' : 'Đã hủy') ?></span></td>
+                                <td>
+                                    <?php if ($shift['status'] === 'scheduled' && (!empty($isAdmin) || (int) $shift['staff_id'] === (int) ($_SESSION['user']['id'] ?? 0))): ?>
+                                        <form method="POST" action="?route=admin/shifts/status" class="d-flex gap-1">
+                                            <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="shift_id" value="<?= (int) $shift['id'] ?>">
+                                            <?php if (!empty($isAdmin)): ?>
+                                                <button name="status" value="cancelled" class="btn btn-sm btn-outline-danger">Hủy</button>
+                                            <?php endif; ?>
+                                            <button name="status" value="completed" class="btn btn-sm btn-outline-success">Hoàn thành</button>
+                                        </form>
+                                    <?php else: ?>—<?php endif; ?>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                        <?php if (empty($shifts)): ?><tr><td colspan="6" class="text-center text-muted py-4">Chưa có ca trực nào.</td></tr><?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+    <?php elseif ($tab === 'maintenance'): ?>
+        <?php
+        $maintenanceRoomFilter = isset($_GET['maintenance_room']) && is_scalar($_GET['maintenance_room']) ? (string) $_GET['maintenance_room'] : '';
+        $maintenanceSeverityFilter = isset($_GET['maintenance_severity']) && is_string($_GET['maintenance_severity']) ? $_GET['maintenance_severity'] : '';
+        $maintenanceStatusFilter = isset($_GET['maintenance_status']) && is_string($_GET['maintenance_status']) ? $_GET['maintenance_status'] : '';
+        $statusLabels = [
+            'reported' => 'Mới báo cáo',
+            'assigned' => 'Đã phân công',
+            'in_progress' => 'Đang xử lý',
+            'pending_confirmation' => 'Chờ Admin xác nhận',
+            'completed' => 'Hoàn thành',
+        ];
+        $severityLabels = ['low' => 'Thấp', 'medium' => 'Trung bình', 'high' => 'Cao', 'critical' => 'Nghiêm trọng'];
+        ?>
+        <div class="row g-4">
+            <div class="col-lg-4">
+                <div class="card border-0 shadow-sm bg-white">
+                    <div class="card-header bg-white fw-bold"><i class="bi bi-exclamation-diamond me-1"></i>Ghi nhận sự cố</div>
+                    <div class="card-body">
+                        <form method="POST" action="?route=admin/maintenance/create" enctype="multipart/form-data">
+                            <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                            <div class="mb-2">
+                                <label class="form-label small">Loại sự cố *</label>
+                                <select name="category_id" class="form-select form-select-sm" required>
+                                    <option value="">Chọn loại sự cố</option>
+                                    <?php foreach ($maintenanceCategories as $category): ?>
+                                        <option value="<?= (int) $category['id'] ?>"><?= htmlspecialchars($category['name'], ENT_QUOTES, 'UTF-8') ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="mb-2">
+                                <label class="form-label small">Phòng chiếu *</label>
+                                <select name="room_id" id="maintenance-room" class="form-select form-select-sm" required>
+                                    <option value="">Chọn phòng</option>
+                                    <?php foreach ($maintenanceRooms as $room): ?>
+                                        <option value="<?= (int) $room['id'] ?>"><?= htmlspecialchars($room['name'], ENT_QUOTES, 'UTF-8') ?><?= $room['status'] === 'maintenance' ? ' (đang bảo trì)' : '' ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="mb-2">
+                                <label class="form-label small">Ghế (không bắt buộc)</label>
+                                <select name="seat_id" id="maintenance-seat" class="form-select form-select-sm">
+                                    <option value="">Sự cố cấp phòng / thiết bị</option>
+                                    <?php foreach ($maintenanceSeats as $seat): ?>
+                                        <option value="<?= (int) $seat['id'] ?>" data-room="<?= (int) $seat['room_id'] ?>">
+                                            <?= htmlspecialchars($seat['room_name'] . ' — ' . $seat['seat_code'], ENT_QUOTES, 'UTF-8') ?> (<?= htmlspecialchars($seat['status'], ENT_QUOTES, 'UTF-8') ?>)
+                                        </option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="mb-2">
+                                <label class="form-label small">Mô tả tình trạng *</label>
+                                <textarea name="description" rows="3" class="form-control form-control-sm" required maxlength="5000"></textarea>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label small">Ảnh minh chứng (JPG, PNG, WEBP; tối đa 5 MB)</label>
+                                <input type="file" name="evidence" accept="image/jpeg,image/png,image/webp" class="form-control form-control-sm">
+                            </div>
+                            <button type="submit" class="btn btn-beta-buy btn-sm w-100">Gửi báo cáo sự cố</button>
+                        </form>
+                    </div>
+                </div>
+                <div class="alert alert-info small mt-3 mb-0">
+                    Khi báo cáo ghế, ghế sẽ tự chuyển sang trạng thái bảo trì. Admin đánh giá mức độ và phân công; sự cố nghiêm trọng cấp phòng sẽ tạm ngừng phòng cho đến khi xác nhận khắc phục.
+                </div>
+            </div>
+            <div class="col-lg-8">
+                <?php if (!empty($isAdmin)): ?>
+                    <div class="card border-0 shadow-sm bg-white mb-3">
+                        <div class="card-header bg-white fw-bold">Thống kê sự cố theo tháng (12 tháng gần nhất)</div>
+                        <div class="card-body p-0">
+                            <div class="table-responsive">
+                                <table class="table table-sm mb-0 align-middle">
+                                    <thead><tr><th>Tháng</th><th>Tổng</th><th>Đang xử lý</th><th>Hoàn thành</th><th>Nghiêm trọng</th></tr></thead>
+                                    <tbody>
+                                        <?php foreach ($maintenanceStats as $stat): ?>
+                                            <tr>
+                                                <td><?= htmlspecialchars(date('m/Y', strtotime($stat['month'] . '-01')), ENT_QUOTES, 'UTF-8') ?></td>
+                                                <td><?= (int) $stat['total'] ?></td>
+                                                <td><?= (int) $stat['open'] ?></td>
+                                                <td><?= (int) $stat['completed'] ?></td>
+                                                <td><?= (int) $stat['critical'] ?></td>
+                                            </tr>
+                                        <?php endforeach; ?>
+                                        <?php if (empty($maintenanceStats)): ?>
+                                            <tr><td colspan="5" class="text-center text-muted py-3">Chưa có dữ liệu sự cố.</td></tr>
+                                        <?php endif; ?>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                <?php endif; ?>
+                <div class="card border-0 shadow-sm bg-white mb-3">
+                    <div class="card-body">
+                        <form method="GET" class="row g-2 align-items-end">
+                            <input type="hidden" name="route" value="admin">
+                            <input type="hidden" name="tab" value="maintenance">
+                            <div class="col-md-4">
+                                <label class="form-label small">Phòng chiếu</label>
+                                <select name="maintenance_room" class="form-select form-select-sm">
+                                    <option value="">Tất cả phòng</option>
+                                    <?php foreach ($maintenanceRooms as $room): ?>
+                                        <option value="<?= (int) $room['id'] ?>" <?= $maintenanceRoomFilter === (string) $room['id'] ? 'selected' : '' ?>><?= htmlspecialchars($room['name'], ENT_QUOTES, 'UTF-8') ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label small">Mức độ</label>
+                                <select name="maintenance_severity" class="form-select form-select-sm">
+                                    <option value="">Tất cả</option>
+                                    <?php foreach ($severityLabels as $value => $label): ?>
+                                        <option value="<?= $value ?>" <?= $maintenanceSeverityFilter === $value ? 'selected' : '' ?>><?= $label ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label small">Trạng thái</label>
+                                <select name="maintenance_status" class="form-select form-select-sm">
+                                    <option value="">Tất cả</option>
+                                    <?php foreach ($statusLabels as $value => $label): ?>
+                                        <option value="<?= $value ?>" <?= $maintenanceStatusFilter === $value ? 'selected' : '' ?>><?= $label ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="col-md-2 d-flex gap-1">
+                                <button class="btn btn-beta-buy btn-sm flex-grow-1">Lọc</button>
+                                <a class="btn btn-outline-secondary btn-sm" href="?route=admin&amp;tab=maintenance">Xóa</a>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+
+                <?php if (empty($maintenanceReports)): ?>
+                    <div class="card border-0 shadow-sm bg-white p-4 text-center text-muted">Chưa có báo cáo sự cố phù hợp.</div>
+                <?php endif; ?>
+                <?php foreach ($maintenanceReports as $report): ?>
+                    <div class="card border-0 shadow-sm bg-white mb-3">
+                        <div class="card-header bg-white d-flex justify-content-between align-items-start gap-2">
+                            <div>
+                                <strong><?= htmlspecialchars($report['report_code'], ENT_QUOTES, 'UTF-8') ?></strong>
+                                <span class="text-muted ms-2"><?= htmlspecialchars($report['category_name'], ENT_QUOTES, 'UTF-8') ?></span>
+                            </div>
+                            <span class="badge <?= $report['severity'] === 'critical' ? 'bg-danger' : ($report['severity'] === 'high' ? 'bg-warning text-dark' : 'bg-secondary') ?>">
+                                <?= htmlspecialchars($severityLabels[$report['severity']] ?? $report['severity'], ENT_QUOTES, 'UTF-8') ?>
+                            </span>
+                        </div>
+                        <div class="card-body">
+                            <div class="row g-2 small mb-3">
+                                <div class="col-md-6"><strong>Phòng:</strong> <?= htmlspecialchars($report['room_name'], ENT_QUOTES, 'UTF-8') ?><?= $report['seat_code'] ? ' — Ghế ' . htmlspecialchars($report['seat_code'], ENT_QUOTES, 'UTF-8') : '' ?></div>
+                                <div class="col-md-6"><strong>Trạng thái:</strong> <?= htmlspecialchars($statusLabels[$report['status']] ?? $report['status'], ENT_QUOTES, 'UTF-8') ?></div>
+                                <div class="col-md-6"><strong>Báo cáo bởi:</strong> <?= htmlspecialchars($report['reporter_name'], ENT_QUOTES, 'UTF-8') ?></div>
+                                <div class="col-md-6"><strong>Phụ trách:</strong> <?= htmlspecialchars($report['assignee_name'] ?? 'Chưa phân công', ENT_QUOTES, 'UTF-8') ?></div>
+                                <div class="col-md-6"><strong>Thời hạn:</strong> <?= $report['due_at'] ? date('d/m/Y H:i', strtotime($report['due_at'])) : 'Chưa đặt' ?></div>
+                                <div class="col-md-6"><strong>Tạo lúc:</strong> <?= date('d/m/Y H:i', strtotime($report['created_at'])) ?></div>
+                            </div>
+                            <p class="mb-2"><?= nl2br(htmlspecialchars($report['description'], ENT_QUOTES, 'UTF-8')) ?></p>
+                            <?php if (!empty($report['resolution'])): ?>
+                                <p class="mb-2 small"><strong>Kết quả xử lý:</strong> <?= nl2br(htmlspecialchars($report['resolution'], ENT_QUOTES, 'UTF-8')) ?></p>
+                            <?php endif; ?>
+                            <?php if (!empty($report['attachments'])): ?>
+                                <div class="d-flex flex-wrap gap-2 mb-3">
+                                    <?php foreach ($report['attachments'] as $attachment): ?>
+                                        <a href="<?= htmlspecialchars($attachment['file_path'], ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-secondary">
+                                            <i class="bi bi-image me-1"></i><?= htmlspecialchars($attachment['original_name'], ENT_QUOTES, 'UTF-8') ?>
+                                        </a>
+                                    <?php endforeach; ?>
+                                </div>
+                            <?php endif; ?>
+
+                            <?php if (!empty($isAdmin) && $report['status'] !== 'completed'): ?>
+                                <form method="POST" action="?route=admin/maintenance/assign" class="row g-2 border-top pt-3 mb-3">
+                                    <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                                    <input type="hidden" name="report_id" value="<?= (int) $report['id'] ?>">
+                                    <div class="col-md-4">
+                                        <label class="form-label small">Phân công nhân viên</label>
+                                        <select name="staff_id" class="form-select form-select-sm" required>
+                                            <option value="">Chọn nhân viên</option>
+                                            <?php foreach ($maintenanceStaff as $staff): ?>
+                                                <option value="<?= (int) $staff['id'] ?>" <?= (int) $report['assigned_to'] === (int) $staff['id'] ? 'selected' : '' ?>><?= htmlspecialchars($staff['name'], ENT_QUOTES, 'UTF-8') ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-2">
+                                        <label class="form-label small">Mức độ</label>
+                                        <select name="severity" class="form-select form-select-sm">
+                                            <?php foreach ($severityLabels as $value => $label): ?>
+                                                <option value="<?= $value ?>" <?= $report['severity'] === $value ? 'selected' : '' ?>><?= $label ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label small">Hạn xử lý</label>
+                                        <input type="datetime-local" name="due_at" class="form-control form-control-sm" value="<?= $report['due_at'] ? date('Y-m-d\TH:i', strtotime($report['due_at'])) : '' ?>">
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label small">Ghi chú phân công</label>
+                                        <input type="text" name="note" class="form-control form-control-sm" maxlength="1000">
+                                    </div>
+                                    <div class="col-12"><button class="btn btn-sm btn-outline-primary">Lưu phân công</button></div>
+                                </form>
+                            <?php endif; ?>
+
+                            <?php if (((!empty($isAdmin) && in_array($report['status'], ['reported', 'assigned', 'in_progress'], true)) || ((int) $report['assigned_to'] === (int) ($_SESSION['user']['id'] ?? 0) && in_array($report['status'], ['assigned', 'in_progress'], true)))): ?>
+                                <form method="POST" action="?route=admin/maintenance/progress" enctype="multipart/form-data" class="row g-2 border-top pt-3 mb-3">
+                                    <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                                    <input type="hidden" name="report_id" value="<?= (int) $report['id'] ?>">
+                                    <div class="col-md-8">
+                                        <label class="form-label small">Cập nhật tiến độ / kết quả *</label>
+                                        <textarea name="note" rows="2" class="form-control form-control-sm" required maxlength="5000"></textarea>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label small">Ảnh minh chứng (tùy chọn)</label>
+                                        <input type="file" name="evidence" accept="image/jpeg,image/png,image/webp" class="form-control form-control-sm">
+                                    </div>
+                                    <div class="col-12 d-flex gap-2">
+                                        <button class="btn btn-sm btn-outline-primary" name="submit_for_confirmation" value="0">Lưu tiến độ</button>
+                                        <button class="btn btn-sm btn-success" name="submit_for_confirmation" value="1">Gửi Admin xác nhận hoàn thành</button>
+                                    </div>
+                                </form>
+                            <?php endif; ?>
+
+                            <?php if (!empty($isAdmin) && $report['status'] === 'pending_confirmation'): ?>
+                                <form method="POST" action="?route=admin/maintenance/confirm" class="border-top pt-3 mb-3">
+                                    <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+                                    <input type="hidden" name="report_id" value="<?= (int) $report['id'] ?>">
+                                    <label class="form-label small">Ghi chú xác nhận (tùy chọn)</label>
+                                    <div class="d-flex gap-2">
+                                        <input type="text" name="note" class="form-control form-control-sm" maxlength="1000">
+                                        <button class="btn btn-sm btn-success text-nowrap">Xác nhận hoàn thành</button>
+                                    </div>
+                                </form>
+                            <?php endif; ?>
+
+                            <details class="small">
+                                <summary class="text-primary">Lịch sử xử lý (<?= count($report['history']) ?>)</summary>
+                                <ul class="mt-2 mb-0">
+                                    <?php foreach ($report['history'] as $history): ?>
+                                        <li><strong><?= htmlspecialchars($history['actor_name'], ENT_QUOTES, 'UTF-8') ?></strong> — <?= date('d/m/Y H:i', strtotime($history['created_at'])) ?>: <?= nl2br(htmlspecialchars($history['note'], ENT_QUOTES, 'UTF-8')) ?></li>
+                                    <?php endforeach; ?>
+                                </ul>
+                            </details>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        </div>
+        <script>
+            (function () {
+                var room = document.getElementById('maintenance-room');
+                var seat = document.getElementById('maintenance-seat');
+                if (!room || !seat) return;
+                function filterSeats() {
+                    var roomId = room.value;
+                    Array.prototype.forEach.call(seat.options, function (option) {
+                        if (!option.value) return;
+                        var visible = roomId !== '' && option.getAttribute('data-room') === roomId;
+                        option.hidden = !visible;
+                        option.disabled = !visible;
+                        if (!visible && option.selected) seat.value = '';
+                    });
+                }
+                room.addEventListener('change', filterSeats);
+                filterSeats();
+            }());
+        </script>
 
     <?php elseif ($tab === 'bookings'): ?>
+        <?php if (!empty($scanAlerts)): ?>
+            <div class="card border-warning mb-3">
+                <div class="card-header bg-warning-subtle fw-bold text-dark">
+                    <i class="bi bi-shield-exclamation me-1"></i>Cảnh báo bất thường khi soát vé
+                    <span class="badge bg-warning text-dark ms-1"><?= count($scanAlerts) ?></span>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead><tr><th>Thời điểm</th><th>Mã vé</th><th>Nhân viên</th><th>Dấu hiệu</th><th>Chi tiết</th></tr></thead>
+                        <tbody>
+                            <?php foreach ($scanAlerts as $alert): ?>
+                                <tr>
+                                    <td class="small"><?= date('d/m/Y H:i:s', strtotime($alert['scanned_at'])) ?></td>
+                                    <td><code><?= htmlspecialchars($alert['ticket_code'], ENT_QUOTES, 'UTF-8') ?></code></td>
+                                    <td><?= htmlspecialchars($alert['staff_name'], ENT_QUOTES, 'UTF-8') ?></td>
+                                    <td><span class="badge bg-danger"><?= htmlspecialchars($alert['anomaly_type'], ENT_QUOTES, 'UTF-8') ?></span></td>
+                                    <td class="small"><?= htmlspecialchars($alert['details'], ENT_QUOTES, 'UTF-8') ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        <?php endif; ?>
         <div class="row g-4">
             <div class="col-md-4">
                 <div class="card border-0 shadow-sm bg-white">
@@ -910,17 +1473,5 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
                 </table>
             </div>
         </div>
-    <?php elseif ($tab === 'contacts'): ?>
-        <div class="d-flex justify-content-between align-items-center mb-3"><div><h3 class="fw-bold mb-1">Phản hồi khách hàng</h3><p class="text-secondary mb-0">Theo dõi câu hỏi, góp ý và cập nhật kết quả xử lý.</p></div><span class="badge text-bg-dark"><?= count($contactMessages ?? []) ?> yêu cầu</span></div>
-        <?php if (empty($contactMessages)): ?>
-            <div class="card border-0 shadow-sm rounded-4"><div class="card-body text-center py-5"><i class="bi bi-chat-square-dots fs-1 text-secondary"></i><p class="mt-3 mb-0 text-secondary">Chưa có liên hệ nào từ khách hàng.</p></div></div>
-        <?php else: foreach ($contactMessages as $cm): ?>
-            <div class="card border-0 shadow-sm rounded-4 mb-3"><div class="card-body p-4">
-                <div class="d-flex flex-wrap justify-content-between gap-2 mb-3"><div><div class="fw-bold fs-5"><?= htmlspecialchars($cm['subject']) ?></div><div class="small text-secondary"><?= htmlspecialchars($cm['full_name']) ?> · <?= htmlspecialchars($cm['email']) ?> <?= !empty($cm['phone']) ? ' · '.htmlspecialchars($cm['phone']) : '' ?></div></div><span class="badge <?= $cm['status']==='new'?'text-bg-danger':($cm['status']==='processing'?'text-bg-warning': 'text-bg-success') ?> align-self-start"><?= htmlspecialchars(['new'=>'Mới','processing'=>'Đang xử lý','replied'=>'Đã phản hồi','closed'=>'Đã đóng'][$cm['status']] ?? $cm['status']) ?></span></div>
-                <div class="bg-light rounded-3 p-3 mb-3" style="white-space:pre-wrap"><?= htmlspecialchars($cm['message']) ?></div>
-                <form method="POST" action="?route=admin/contact/update" class="row g-2 align-items-end"><input type="hidden" name="_token" value="<?= $csrfToken ?>"><input type="hidden" name="message_id" value="<?= (int)$cm['id'] ?>"><div class="col-lg-7"><label class="form-label small">Nội dung phản hồi / ghi chú xử lý</label><textarea name="admin_reply" class="form-control form-control-sm" rows="2"><?= htmlspecialchars($cm['admin_reply'] ?? '') ?></textarea></div><div class="col-lg-3"><label class="form-label small">Trạng thái</label><select name="status" class="form-select form-select-sm"><option value="new" <?= $cm['status']==='new'?'selected':'' ?>>Mới</option><option value="processing" <?= $cm['status']==='processing'?'selected':'' ?>>Đang xử lý</option><option value="replied" <?= $cm['status']==='replied'?'selected':'' ?>>Đã phản hồi</option><option value="closed" <?= $cm['status']==='closed'?'selected':'' ?>>Đã đóng</option></select></div><div class="col-lg-2"><button class="btn btn-beta-buy btn-sm w-100">Cập nhật</button></div></form>
-                <div class="small text-muted mt-2">Gửi lúc: <?= htmlspecialchars($cm['created_at']) ?></div>
-            </div></div>
-        <?php endforeach; endif; ?>
     <?php endif; ?>
 </div>

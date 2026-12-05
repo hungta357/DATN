@@ -366,28 +366,21 @@ $headerCinema = $cinemaInfo ?? $userModelHeader->getCinemaInfo();
         </div>
         <div class="d-flex align-items-center gap-3">
             <?php if (!empty($_SESSION['user'])): ?>
+                <?php if (!empty($_SESSION['user']['roles']) && array_intersect(['admin', 'staff'], $_SESSION['user']['roles'])): ?>
+                    <a href="?route=admin" class="text-warning fw-bold"><i class="bi bi-shield-lock-fill me-1"></i>Quản trị</a>
+                    <span>|</span>
+                <?php endif; ?>
                 <a href="?route=booking/my"><i class="bi bi-ticket-perforated me-1"></i>Vé của tôi</a>
+                <span>|</span>
+                <a href="?route=booking/group"><i class="bi bi-people me-1"></i>Đặt vé nhóm</a>
                 <span>|</span>
                 <a href="?route=wallet"><i class="bi bi-wallet2 me-1"></i>Ví CineNow</a>
                 <span>|</span>
                 <a href="?route=wishlist"><i class="bi bi-heart me-1"></i>Yêu thích</a>
                 <span>|</span>
-                <?php
-                $headerUnread = 0;
-                if (!empty($_SESSION['user']['id'])) {
-                    try {
-                        $headerUnread = (new \App\Models\EngagementModel())->countUnreadNotifications((int) $_SESSION['user']['id']);
-                    } catch (\Throwable $e) {
-                        $headerUnread = 0;
-                    }
-                }
-                ?>
-                <a href="?route=notifications">
-                    <i class="bi bi-bell me-1"></i>Thông báo
-                    <?php if ($headerUnread > 0): ?>
-                        <span class="badge bg-danger rounded-pill"><?= $headerUnread > 99 ? '99+' : (int) $headerUnread ?></span>
-                    <?php endif; ?>
-                </a>
+                <a href="?route=incidents"><i class="bi bi-chat-square-text me-1"></i>Hỗ trợ</a>
+                <span>|</span>
+                <a href="?route=notifications"><i class="bi bi-bell me-1"></i>Thông báo</a>
                 <span aria-hidden="true">|</span>
                 <span class="account-name-chip" title="<?= htmlspecialchars($_SESSION['user']['name'], ENT_QUOTES, 'UTF-8') ?>">
                     <i class="bi bi-person-circle" aria-hidden="true"></i>
@@ -401,6 +394,8 @@ $headerCinema = $cinemaInfo ?? $userModelHeader->getCinemaInfo();
                 <a href="?route=auth/login"><i class="bi bi-person-circle me-1"></i>Đăng nhập</a>
                 <span>|</span>
                 <a href="?route=auth/register"><i class="bi bi-person-plus me-1"></i>Đăng ký thành viên</a>
+                <span>|</span>
+                <a href="?route=staff/login" class="text-warning fw-semibold"><i class="bi bi-person-badge-fill me-1"></i>Nhân viên rạp</a>
             <?php endif; ?>
         </div>
     </div>
@@ -440,11 +435,6 @@ $headerCinema = $cinemaInfo ?? $userModelHeader->getCinemaInfo();
                 <li class="nav-item">
                     <a class="nav-link beta-nav-link <?= $currentRoute === 'about' ? 'active' : '' ?>" href="?route=about">
                         Thông Tin Rạp
-                    </a>
-                </li>
-                <li class="nav-item">
-                    <a class="nav-link beta-nav-link <?= $currentRoute === 'contact' ? 'active' : '' ?>" href="?route=contact">
-                        Liên Hệ & Góp Ý
                     </a>
                 </li>
                 <li class="nav-item">
@@ -516,9 +506,8 @@ $headerCinema = $cinemaInfo ?? $userModelHeader->getCinemaInfo();
                     <div class="col-6">
                         <a href="?route=promotions" class="text-decoration-none text-secondary d-block mb-1">» Ưu đãi & Combo</a>
                         <a href="?route=about" class="text-decoration-none text-secondary d-block mb-1">» Giới thiệu phòng chiếu</a>
-                        <a href="?route=contact" class="text-decoration-none text-secondary d-block mb-1">» Liên hệ & góp ý</a>
-                    <a class="nav-link" href="?route=contact"><i class="bi bi-chat-dots me-1"></i> Liên hệ</a>
                         <a href="?route=wallet" class="text-decoration-none text-secondary d-block mb-1">» Ví thành viên</a>
+                        <a href="?route=staff/login" class="text-decoration-none text-secondary d-block mb-1">» Cổng nhân viên rạp</a>
                     </div>
                 </div>
             </div>

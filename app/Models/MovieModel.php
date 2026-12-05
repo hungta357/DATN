@@ -13,7 +13,11 @@ class MovieModel extends BaseModel
 {
     protected string $table = 'movies';
 
-    public function getMovies(?string $status = null, ?string $keyword = null, ?int $genreId = null): array
+    /**
+     * Lấy danh sách phim có hỗ trợ phân trang.
+     * @return array{movies: array, total: int, page: int, per_page: int, total_pages: int}
+     */
+    public function getMovies(?string $status = null, ?string $keyword = null, ?int $genreId = null, int $page = 1, int $perPage = 8): array
     {
         $where = [];
         $params = [];
@@ -38,17 +42,43 @@ class MovieModel extends BaseModel
 
         $whereSql = $where ? 'WHERE ' . implode(' AND ', $where) : '';
 
+        // Đếm tổng số phim
+        $countSql = "SELECT COUNT(DISTINCT m.id)
+                 FROM movies m
+                 LEFT JOIN movie_genres mg ON mg.movie_id = m.id
+                 {$whereSql}";
+        $stmtCount = $this->db->prepare($countSql);
+        $stmtCount->execute($params);
+        $total = (int) $stmtCount->fetchColumn();
+
+        $page = max(1, $page);
+        $perPage = max(1, min(48, $perPage));
+        $totalPages = $total > 0 ? (int) ceil($total / $perPage) : 1;
+        if ($page > $totalPages) {
+            $page = $totalPages;
+        }
+        $offset = ($page - 1) * $perPage;
+
         $sql = "SELECT m.*, GROUP_CONCAT(g.name SEPARATOR ', ') AS genre_names
-                FROM movies m
-                LEFT JOIN movie_genres mg ON mg.movie_id = m.id
-                LEFT JOIN genres g ON g.id = mg.genre_id
-                {$whereSql}
-                GROUP BY m.id
-                ORDER BY m.release_date DESC, m.id DESC";
+            FROM movies m
+            LEFT JOIN movie_genres mg ON mg.movie_id = m.id
+            LEFT JOIN genres g ON g.id = mg.genre_id
+            {$whereSql}
+            GROUP BY m.id
+            ORDER BY m.release_date DESC, m.id DESC
+            LIMIT {$perPage} OFFSET {$offset}";
 
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
-        return $stmt->fetchAll();
+        $movies = $stmt->fetchAll();
+
+        return [
+            'movies' => $movies,
+            'total' => $total,
+            'page' => $page,
+            'per_page' => $perPage,
+            'total_pages' => $totalPages,
+        ];
     }
 
     public function findWithDetails(int $id): ?array
@@ -130,71 +160,4 @@ class MovieModel extends BaseModel
             return 'hidden';
         }
     }
-
-    /**
-     * Tự chuyển phim coming_soon → now_showing khi đã đến ngày phát hành (release_date).
-     * Trả về danh sách id phim vừa được chuyển.
-     */
-    public function promoteMoviesDueForRelease(): array
-    {
-        $today = date('Y-m-d');
-        $stmt = $this->db->prepare("
-            SELECT id FROM movies
-            WHERE status = 'coming_soon'
-              AND release_date IS NOT NULL
-              AND release_date <= :today
-        ");
-        $stmt->execute(['today' => $today]);
-        $ids = array_map('intval', $stmt->fetchAll(\PDO::FETCH_COLUMN));
-
-        if (empty($ids)) {
-            return [];
-        }
-
-        $placeholders = implode(',', array_fill(0, count($ids), '?'));
-        $upd = $this->db->prepare("UPDATE movies SET status = 'now_showing', updated_at = NOW() WHERE id IN ({$placeholders})");
-        $upd->execute($ids);
-
-        return $ids;
-    }
-
-    /**
-     * Lấy phim đang chiếu + phim có suất chiếu mở bán trong khoảng ngày (phục vụ xuất chiếu sớm).
-     * @param array $movieIdsFromShows danh sách movie_id đã có suất trong khoảng xem
-     */
-    public function getMoviesForSchedule(array $movieIdsFromShows = []): array
-    {
-        $movieIdsFromShows = array_values(array_unique(array_filter(array_map('intval', $movieIdsFromShows))));
-
-        if (empty($movieIdsFromShows)) {
-            return $this->getMovies('now_showing');
-        }
-
-        $placeholders = implode(',', array_fill(0, count($movieIdsFromShows), '?'));
-        $sql = "SELECT m.*, GROUP_CONCAT(g.name SEPARATOR ', ') AS genre_names
-                FROM movies m
-                LEFT JOIN movie_genres mg ON mg.movie_id = m.id
-                LEFT JOIN genres g ON g.id = mg.genre_id
-                WHERE m.status = 'now_showing'
-                   OR (m.status = 'coming_soon' AND m.id IN ({$placeholders}))
-                GROUP BY m.id
-                ORDER BY m.release_date DESC, m.id DESC";
-        $stmt = $this->db->prepare($sql);
-        $stmt->execute($movieIdsFromShows);
-        return $stmt->fetchAll();
-    }
-
-    public function getAllMoviesWithPosters()
-{
-    $sql = "SELECT *
-            FROM movies
-            WHERE poster_path IS NOT NULL
-            AND poster_path != ''
-            ORDER BY id DESC";
-
-    $stmt = $this->db->prepare($sql);
-    $stmt->execute();
-
-    return $stmt->fetchAll(PDO::FETCH_ASSOC);
-}
 }

@@ -30,9 +30,21 @@ class EngagementModel extends BaseModel
         return $this->db->query("SELECT * FROM coupons ORDER BY id DESC")->fetchAll();
     }
 
+    public function getActiveCoupons(): array
+    {
+        return $this->db->query("
+            SELECT * FROM coupons
+            WHERE status = 'active'
+              AND (starts_at IS NULL OR starts_at <= NOW())
+              AND (expires_at IS NULL OR expires_at >= NOW())
+              AND (usage_limit IS NULL OR used_count < usage_limit)
+            ORDER BY id DESC
+        ")->fetchAll();
+    }
+
     public function validateCoupon(string $code, float $orderAmount): array
     {
-        $stmt = $this->db->prepare("SELECT * FROM coupons WHERE code = :code AND status = 'active' LIMIT 1");
+        $stmt = $this->db->prepare("SELECT * FROM coupons WHERE code = :code AND status = 'active' LIMIT 1 FOR UPDATE");
         $stmt->execute(['code' => $code]);
         $coupon = $stmt->fetch();
 
@@ -84,16 +96,126 @@ class EngagementModel extends BaseModel
         return $stmt->fetchAll();
     }
 
+    /**
+     * Kiểm tra điều kiện được phép đánh giá phim:
+     * 1. Phim phải đã được khởi chiếu (status khác 'coming_soon' và release_date <= hôm nay).
+     * 2. Phim đã có khách hàng mua vé xem và chính khách hàng đang đăng nhập đã mua vé xác nhận (hoặc đã soát vé) cho phim này.
+     */
+    public function getReviewEligibility(int $userId, int $movieId): array
+    {
+        $stmtMovie = $this->db->prepare("SELECT id, title, status, release_date FROM movies WHERE id = :id LIMIT 1");
+        $stmtMovie->execute(['id' => $movieId]);
+        $movie = $stmtMovie->fetch();
+
+        if (!$movie) {
+            return [
+                'can_review' => false,
+                'reason' => 'Không tìm thấy bộ phim.',
+                'booking_id' => null,
+            ];
+        }
+
+        if ($movie['status'] === 'coming_soon' || (!empty($movie['release_date']) && strtotime($movie['release_date']) > time())) {
+            return [
+                'can_review' => false,
+                'reason' => 'Phim chưa khởi chiếu nên chưa thể gửi đánh giá.',
+                'booking_id' => null,
+            ];
+        }
+
+        // Kiểm tra phim đã có bất kỳ khách hàng nào mua vé xem chưa
+        $stmtTotalViewers = $this->db->prepare("
+            SELECT COUNT(b.id)
+            FROM bookings b
+            INNER JOIN shows sh ON sh.id = b.show_id
+            WHERE sh.movie_id = :mid AND b.status = 'confirmed'
+        ");
+        $stmtTotalViewers->execute(['mid' => $movieId]);
+        if ((int) $stmtTotalViewers->fetchColumn() === 0) {
+            return [
+                'can_review' => false,
+                'reason' => 'Phim hiện chưa có khách hàng nào đặt vé xem nên chưa mở đánh giá.',
+                'booking_id' => null,
+            ];
+        }
+
+        if ($userId <= 0) {
+            return [
+                'can_review' => false,
+                'reason' => 'Vui lòng đăng nhập bằng tài khoản đã mua vé xem phim này để gửi đánh giá.',
+                'booking_id' => null,
+            ];
+        }
+
+        // Kiểm tra khách hàng hiện tại đã mua vé thành công (bao gồm cả đơn cá nhân hoặc thành viên đơn nhóm) cho phim này chưa
+        try {
+            $stmtUserBooking = $this->db->prepare("
+                SELECT b.id
+                FROM bookings b
+                INNER JOIN shows sh ON sh.id = b.show_id
+                LEFT JOIN group_bookings gb ON gb.booking_id = b.id
+                LEFT JOIN group_members gm ON gm.group_id = gb.id AND gm.user_id = :member_uid
+                WHERE sh.movie_id = :mid
+                  AND b.status = 'confirmed'
+                  AND (b.user_id = :uid OR gm.user_id IS NOT NULL)
+                ORDER BY b.id DESC
+                LIMIT 1
+            ");
+            $stmtUserBooking->execute([
+                'mid' => $movieId,
+                'uid' => $userId,
+                'member_uid' => $userId,
+            ]);
+            $bookingId = $stmtUserBooking->fetchColumn();
+        } catch (\PDOException $e) {
+            $stmtUserBooking = $this->db->prepare("
+                SELECT b.id
+                FROM bookings b
+                INNER JOIN shows sh ON sh.id = b.show_id
+                WHERE sh.movie_id = :mid AND b.status = 'confirmed' AND b.user_id = :uid
+                ORDER BY b.id DESC
+                LIMIT 1
+            ");
+            $stmtUserBooking->execute(['mid' => $movieId, 'uid' => $userId]);
+            $bookingId = $stmtUserBooking->fetchColumn();
+        }
+
+        if (!$bookingId) {
+            return [
+                'can_review' => false,
+                'reason' => 'Chỉ khách hàng đã đặt vé xem bộ phim này mới có thể gửi đánh giá.',
+                'booking_id' => null,
+            ];
+        }
+
+        return [
+            'can_review' => true,
+            'reason' => '',
+            'booking_id' => (int) $bookingId,
+        ];
+    }
+
     public function saveReview(int $userId, int $movieId, int $rating, string $comment): void
     {
+        $eligibility = $this->getReviewEligibility($userId, $movieId);
+        if (!$eligibility['can_review']) {
+            throw new Exception($eligibility['reason']);
+        }
+
+        $comment = trim($comment);
+        if ($comment === '') {
+            throw new Exception('Vui lòng nhập nội dung đánh giá bộ phim.');
+        }
+
         $rating = max(1, min(10, $rating));
-        $sql = "INSERT INTO reviews (user_id, movie_id, rating, comment, status, created_at, updated_at)
-                VALUES (:uid, :mid, :rating, :comment, 'approved', NOW(), NOW())
-                ON DUPLICATE KEY UPDATE rating = VALUES(rating), comment = VALUES(comment), updated_at = NOW()";
+        $sql = "INSERT INTO reviews (user_id, movie_id, booking_id, rating, comment, status, created_at, updated_at)
+                VALUES (:uid, :mid, :bid, :rating, :comment, 'approved', NOW(), NOW())
+                ON DUPLICATE KEY UPDATE booking_id = VALUES(booking_id), rating = VALUES(rating), comment = VALUES(comment), updated_at = NOW()";
         $stmt = $this->db->prepare($sql);
         $stmt->execute([
             'uid' => $userId,
             'mid' => $movieId,
+            'bid' => $eligibility['booking_id'],
             'rating' => $rating,
             'comment' => $comment,
         ]);

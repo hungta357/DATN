@@ -55,9 +55,15 @@
                         <button type="submit" class="btn btn-beta-buy w-100 py-3 fw-semibold">ĐĂNG NHẬP</button>
                     </form>
                     <hr class="my-4">
-                    <p class="small text-muted text-center mb-0">
+                    <p class="small text-muted text-center mb-2">
                         Chưa có tài khoản?
                         <a href="?route=auth/register" class="fw-bold text-decoration-none" style="color: var(--beta-orange);">Đăng ký thành viên</a>
+                    </p>
+                    <p class="small text-muted text-center mb-0">
+                        Dành cho nhân sự vận hành rạp:
+                        <a href="?route=staff/login" class="fw-bold text-decoration-none" style="color: var(--beta-blue);">
+                            <i class="bi bi-person-badge-fill me-1"></i>Cổng đăng nhập Nhân viên
+                        </a>
                     </p>
                 </div>
             </div>
