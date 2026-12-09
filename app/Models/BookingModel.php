@@ -16,7 +16,38 @@ class BookingModel extends BaseModel
     protected string $table = 'bookings';
 
     /**
-     * Tạo đơn đặt vé (trạng thái pending) sau khi giữ ghế + chọn bắp nước + áp mã giảm giá
+     * Tìm đơn pending còn hạn (dựa vào hold_expires_at của ghế đang giữ bởi user)
+     */
+    public function findActivePendingBooking(int $userId, int $showId): ?array
+    {
+        $sql = "SELECT b.*, MAX(ss.hold_expires_at) AS expires_at
+                FROM bookings b
+                INNER JOIN booking_details bd ON bd.booking_id = b.id
+                INNER JOIN show_seats ss ON ss.id = bd.show_seat_id
+                WHERE b.user_id = :user_id
+                  AND b.show_id = :show_id
+                  AND b.status = 'pending'
+                  AND ss.status = 'held'
+                  AND ss.held_by_user_id = :held_user_id
+                  AND ss.hold_expires_at > NOW()
+                GROUP BY b.id
+                ORDER BY b.id DESC
+                LIMIT 1";
+
+        $stmt = $this->db->prepare($sql);
+        $stmt->execute([
+            'user_id' => $userId,
+            'show_id' => $showId,
+            'held_user_id' => $userId,
+        ]);
+        $row = $stmt->fetch();
+
+        return $row ?: null;
+    }
+
+    /**
+     * Tạo hoặc cập nhật đơn đặt vé (trạng thái pending) sau khi giữ ghế + chọn bắp nước + áp mã giảm giá
+     * Giữ nguyên mốc thời gian giữ ghế cũ nếu đang có đơn pending còn hạn cho suất chiếu này.
      */
     public function createPendingBooking(
         int $userId,
@@ -26,6 +57,8 @@ class BookingModel extends BaseModel
         ?string $couponCode = null,
         ?string $note = null
     ): array {
+        $activeBooking = $this->findActivePendingBooking($userId, $showId);
+
         $showModel = new ShowModel();
         // Bước 1: Giữ ghế bằng SELECT ... FOR UPDATE
         $heldSeats = $showModel->holdSeats($showId, $showSeatIds, $userId, 10);
@@ -35,6 +68,29 @@ class BookingModel extends BaseModel
             $subtotal = 0;
             foreach ($heldSeats as $seat) {
                 $subtotal += (float) $seat['price'];
+            }
+
+            // Nếu đã có đơn pending còn hạn, giữ nguyên mốc hold_expires_at cũ cho các ghế đã giữ trước đó
+            if ($activeBooking && !empty($activeBooking['expires_at'])) {
+                $preservedExpiresAt = $activeBooking['expires_at'];
+                $stmtKeepHold = $this->db->prepare("
+                    UPDATE show_seats
+                    SET hold_expires_at = :expires_at, updated_at = NOW()
+                    WHERE id = :ssid
+                      AND show_id = :show_id
+                      AND status = 'held'
+                      AND held_by_user_id = :user_id
+                ");
+                foreach ($heldSeats as &$seat) {
+                    $stmtKeepHold->execute([
+                        'expires_at' => $preservedExpiresAt,
+                        'ssid' => $seat['id'],
+                        'show_id' => $showId,
+                        'user_id' => $userId,
+                    ]);
+                    $seat['hold_expires_at'] = $preservedExpiresAt;
+                }
+                unset($seat);
             }
 
             // Tính tiền combo bắp nước (concessions)
@@ -90,21 +146,61 @@ class BookingModel extends BaseModel
             }
 
             $totalAmount = max(0, $orderBeforeDiscount - $discountAmount);
-            $bookingCode = 'BK' . date('YmdHis') . strtoupper(bin2hex(random_bytes(4)));
 
-            $bookingId = $this->create([
-                'booking_code' => $bookingCode,
-                'user_id' => $userId,
-                'show_id' => $showId,
-                'coupon_id' => $couponId,
-                'booking_time' => date('Y-m-d H:i:s'),
-                'subtotal' => $subtotal,
-                'discount_amount' => $discountAmount,
-                'concession_total' => $concessionTotal,
-                'total_amount' => $totalAmount,
-                'status' => 'pending',
-                'note' => $note,
-            ]);
+            if ($activeBooking) {
+                $bookingId = (int) $activeBooking['id'];
+
+                $stmtOldCon = $this->db->prepare("SELECT concession_id, quantity FROM booking_concessions WHERE booking_id = :bid");
+                $stmtOldCon->execute(['bid' => $bookingId]);
+                $stmtRestoreStock = $this->db->prepare("UPDATE concessions SET stock = stock + :qty, updated_at = NOW() WHERE id = :id");
+                foreach ($stmtOldCon->fetchAll() as $oldC) {
+                    $stmtRestoreStock->execute(['qty' => (int) $oldC['quantity'], 'id' => (int) $oldC['concession_id']]);
+                }
+
+                if (!empty($activeBooking['coupon_id'])) {
+                    $this->db->prepare("UPDATE coupons SET used_count = GREATEST(0, used_count - 1), updated_at = NOW() WHERE id = :id")
+                             ->execute(['id' => (int) $activeBooking['coupon_id']]);
+                    $this->db->prepare("DELETE FROM coupon_usages WHERE booking_id = :bid")->execute(['bid' => $bookingId]);
+                }
+
+                $this->db->prepare("DELETE FROM booking_details WHERE booking_id = :bid")->execute(['bid' => $bookingId]);
+                $this->db->prepare("DELETE FROM booking_concessions WHERE booking_id = :bid")->execute(['bid' => $bookingId]);
+
+                $this->db->prepare("
+                    UPDATE bookings
+                    SET coupon_id = :coupon_id,
+                        subtotal = :subtotal,
+                        discount_amount = :discount_amount,
+                        concession_total = :concession_total,
+                        total_amount = :total_amount,
+                        note = :note,
+                        updated_at = NOW()
+                    WHERE id = :id
+                ")->execute([
+                    'coupon_id' => $couponId,
+                    'subtotal' => $subtotal,
+                    'discount_amount' => $discountAmount,
+                    'concession_total' => $concessionTotal,
+                    'total_amount' => $totalAmount,
+                    'note' => $note,
+                    'id' => $bookingId,
+                ]);
+            } else {
+                $bookingCode = 'BK' . date('YmdHis') . strtoupper(bin2hex(random_bytes(4)));
+                $bookingId = $this->create([
+                    'booking_code' => $bookingCode,
+                    'user_id' => $userId,
+                    'show_id' => $showId,
+                    'coupon_id' => $couponId,
+                    'booking_time' => date('Y-m-d H:i:s'),
+                    'subtotal' => $subtotal,
+                    'discount_amount' => $discountAmount,
+                    'concession_total' => $concessionTotal,
+                    'total_amount' => $totalAmount,
+                    'status' => 'pending',
+                    'note' => $note,
+                ]);
+            }
 
             // Lưu booking_details cho từng ghế
             $stmtDetail = $this->db->prepare("
@@ -112,7 +208,6 @@ class BookingModel extends BaseModel
                 VALUES (:booking_id, :show_seat_id, :seat_price, NOW(), NOW())
             ");
             foreach ($heldSeats as $seat) {
-                // Nếu có booking_details cũ của ghế bị hủy/hết hạn trước đó thì xóa trước khi tạo mới
                 $this->db->prepare("DELETE bd FROM booking_details bd INNER JOIN bookings b ON b.id = bd.booking_id WHERE bd.show_seat_id = :ssid AND b.status IN ('cancelled', 'expired')")->execute(['ssid' => $seat['id']]);
 
                 $stmtDetail->execute([
@@ -259,7 +354,6 @@ class BookingModel extends BaseModel
             $amount = (float) $booking['total_amount'];
             $txCode = 'PAY' . date('YmdHis') . strtoupper(bin2hex(random_bytes(6)));
 
-            // Nếu thanh toán bằng Ví nội bộ (WALLET), kiểm tra & trừ số dư ví
             if ($prepaidByGroup && $paymentCode !== 'WALLET') {
                 throw new Exception('Thanh toán nhóm phải được quyết toán qua ví nội bộ.');
             }
@@ -289,7 +383,6 @@ class BookingModel extends BaseModel
                 ]);
             }
 
-            // 1. Tạo bản ghi thanh toán (payments)
             $stmtPay = $this->db->prepare("
                 INSERT INTO payments (booking_id, payment_method_id, transaction_code, amount, status, paid_at, gateway_response, created_at, updated_at)
                 VALUES (:bid, :pmid, :tx, :amount, 'success', NOW(), :gw, NOW(), NOW())
@@ -302,7 +395,6 @@ class BookingModel extends BaseModel
                 'gw' => json_encode(['provider' => $paymentCode, 'message' => 'Paid successfully']),
             ]);
 
-            // 2. Cập nhật trạng thái booking -> confirmed
             $this->db->prepare("UPDATE bookings SET status = 'confirmed', updated_at = NOW() WHERE id = :id")
                      ->execute(['id' => $bookingId]);
             $this->db->prepare("
@@ -317,7 +409,6 @@ class BookingModel extends BaseModel
                 WHERE gb.booking_id = :booking_id AND gb.payment_mode = 'shared'
             ")->execute(['booking_id' => $bookingId]);
 
-            // 3. Cập nhật trạng thái show_seats -> booked và tạo vé (tickets) cho từng ghế
             $stmtUpdateSeat = $this->db->prepare("
                 UPDATE show_seats
                 SET status = 'booked', held_by_user_id = NULL, hold_expires_at = NULL, updated_at = NOW()
@@ -346,7 +437,6 @@ class BookingModel extends BaseModel
                 ]);
             }
 
-            // 4. Tạo thông báo (notifications) cho khách hàng
             $this->db->prepare("
                 INSERT INTO notifications (user_id, title, message, type, created_at, updated_at)
                 VALUES (:uid, :title, :msg, 'booking', NOW(), NOW())
@@ -390,7 +480,6 @@ class BookingModel extends BaseModel
             return null;
         }
 
-        // Lấy danh sách ghế & vé
         $sqlSeats = "SELECT bd.*, s.seat_code, s.row_label, s.seat_number, st.name AS seat_type_name,
                             t.ticket_code, t.qr_code, t.status AS ticket_status, t.checked_in_at
                      FROM booking_details bd
@@ -403,7 +492,6 @@ class BookingModel extends BaseModel
         $stmtS->execute(['bid' => $bookingId]);
         $booking['seats'] = $stmtS->fetchAll();
 
-        // Lấy danh sách combo bắp nước
         $sqlCon = "SELECT bc.*, c.name AS concession_name
                    FROM booking_concessions bc
                    INNER JOIN concessions c ON c.id = bc.concession_id
@@ -510,7 +598,6 @@ class BookingModel extends BaseModel
      */
     public function checkInTicketByCode(string $ticketCode, ?int $staffId = null): array
     {
-        // Duy trì điểm gọi cũ nhưng chuyển toàn bộ thao tác sang model có lưu nhật ký.
         $staffId = $staffId ?? (int) ($_SESSION['user']['id'] ?? 0);
         if ($staffId <= 0) {
             throw new \InvalidArgumentException('Không xác định được nhân viên thực hiện soát vé.');
@@ -520,7 +607,6 @@ class BookingModel extends BaseModel
 
     /**
      * THỐNG KÊ CHI TIẾT TOÀN HỆ THỐNG DÀNH CHO ADMIN (REACT ANALYTICS DASHBOARD & OVERVIEW)
-     * Tương thích 100% với MySQL 8.0 ONLY_FULL_GROUP_BY
      */
     public function getDetailedAnalytics(): array
     {
@@ -710,80 +796,16 @@ class BookingModel extends BaseModel
             ORDER BY total_amount DESC, pm.id ASC
         ");
 
-        $concessionStats = $safeQueryAll("
-            SELECT 
-                c.id,
-                c.name,
-                c.category,
-                c.price,
-                c.stock,
-                COALESCE((
-                    SELECT SUM(bc.quantity)
-                    FROM booking_concessions bc
-                    INNER JOIN bookings b ON b.id = bc.booking_id AND b.status = 'confirmed'
-                    WHERE bc.concession_id = c.id
-                ), 0) AS sold_qty,
-                COALESCE((
-                    SELECT SUM(bc.line_total)
-                    FROM booking_concessions bc
-                    INNER JOIN bookings b ON b.id = bc.booking_id AND b.status = 'confirmed'
-                    WHERE bc.concession_id = c.id
-                ), 0) AS revenue
-            FROM concessions c
-            ORDER BY sold_qty DESC, revenue DESC
-        ");
-
-        $topCustomers = $safeQueryAll("
-            SELECT 
-                u.id,
-                u.name,
-                u.email,
-                u.phone,
-                COALESCE((SELECT w.balance FROM wallets w WHERE w.user_id = u.id LIMIT 1), 0) AS wallet_balance,
-                (SELECT COUNT(*) FROM bookings b WHERE b.user_id = u.id AND b.status = 'confirmed') AS bookings_count,
-                COALESCE((
-                    SELECT COUNT(bd.id)
-                    FROM booking_details bd
-                    INNER JOIN bookings b2 ON b2.id = bd.booking_id
-                    WHERE b2.user_id = u.id AND b2.status = 'confirmed'
-                ), 0) AS tickets_bought,
-                COALESCE((
-                    SELECT SUM(b3.total_amount)
-                    FROM bookings b3
-                    WHERE b3.user_id = u.id AND b3.status = 'confirmed'
-                ), 0) AS total_spent
-            FROM users u
-            ORDER BY total_spent DESC, tickets_bought DESC
-            LIMIT 10
-        ");
-
         return [
-            'generated_at' => date('H:i:s d/m/Y'),
-            'summary' => [
-                'total_revenue' => (float) ($summary['total_revenue'] ?? 0),
-                'ticket_revenue' => (float) ($summary['ticket_revenue'] ?? 0),
-                'concession_revenue' => (float) ($summary['concession_revenue'] ?? 0),
-                'total_discount' => (float) ($summary['total_discount'] ?? 0),
-                'total_bookings' => (int) ($summary['total_bookings'] ?? 0),
-                'confirmed_bookings' => (int) ($summary['confirmed_bookings'] ?? 0),
-                'pending_bookings' => (int) ($summary['pending_bookings'] ?? 0),
-                'cancelled_bookings' => (int) ($summary['cancelled_bookings'] ?? 0),
-                'total_viewers' => (int) ($ticketStats['total_viewers'] ?? 0),
-                'checked_in_tickets' => (int) ($ticketStats['checked_in_tickets'] ?? 0),
-                'total_show_seats' => $totalShowSeats,
-                'booked_seats' => $bookedSeats,
-                'held_seats' => (int) ($seatOcc['held_seats'] ?? 0),
-                'occupancy_rate' => $occupancyRate,
-                'total_users' => (int) ($uwStats['total_users'] ?? 0),
-                'total_wallet_balance' => (float) ($uwStats['total_wallet_balance'] ?? 0),
-            ],
-            'daily_revenue' => $dailyRows,
-            'movie_stats' => $movieStats,
-            'room_stats' => $roomStats,
-            'payment_stats' => $paymentStats,
-            'concession_stats' => $concessionStats,
-            'top_customers' => $topCustomers,
+            'summary' => $summary,
+            'ticket_stats' => $ticketStats,
+            'occupancy_rate' => $occupancyRate,
+            'total_users' => (int) ($uwStats['total_users'] ?? 0),
+            'total_wallet_balance' => (float) ($uwStats['total_wallet_balance'] ?? 0),
+            'daily' => $dailyRows,
+            'movies' => $movieStats,
+            'rooms' => $roomStats,
+            'payments' => $paymentStats,
         ];
     }
 }
-

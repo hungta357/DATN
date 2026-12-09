@@ -15,6 +15,21 @@ require_once __DIR__ . '/../../vendor/autoload.php';
 
 class BookingController extends BaseController
 {
+    private function getEnvConfig(string $key, string $default = ''): string
+    {
+        $val = getenv($key);
+        if ($val !== false && $val !== '') {
+            return (string) $val;
+        }
+        if (isset($_ENV[$key]) && $_ENV[$key] !== '') {
+            return (string) $_ENV[$key];
+        }
+        if (isset($_SERVER[$key]) && $_SERVER[$key] !== '') {
+            return (string) $_SERVER[$key];
+        }
+        return $default;
+    }
+
     public function selectSeats(): void
     {
         $user = $this->requireAuth();
@@ -25,6 +40,7 @@ class BookingController extends BaseController
         $showId = $showId === false ? 0 : (int) $showId;
 
         $showModel = new ShowModel();
+        $bookingModel = new BookingModel();
         $engagementModel = new EngagementModel();
 
         $show = $showModel->findShowWithDetails($showId);
@@ -37,7 +53,9 @@ class BookingController extends BaseController
             $this->redirect('?route=home');
         }
 
+        $showModel->releaseExpiredHeldSeats($showId);
         $showSeats = $showModel->getShowSeats($showId);
+        $activePendingBooking = $bookingModel->findActivePendingBooking((int) $user['id'], $showId);
         $concessions = $engagementModel->getActiveConcessions();
         $coupons = $engagementModel->getActiveCoupons();
 
@@ -45,6 +63,7 @@ class BookingController extends BaseController
             'pageTitle' => 'Chọn ghế - ' . $show['movie_title'],
             'show' => $show,
             'showSeats' => $showSeats,
+            'activePendingBooking' => $activePendingBooking,
             'concessions' => $concessions,
             'coupons' => $coupons,
             'user' => $user,
@@ -156,7 +175,6 @@ class BookingController extends BaseController
         $paymentMethodId = $paymentMethodId === false ? 0 : (int) $paymentMethodId;
 
         $bookingModel = new BookingModel();
-        $paymentWalletModel = new PaymentWalletModel();
 
         $booking = $bookingModel->findBookingFull($bookingId);
         if (!$booking || (int) $booking['user_id'] !== (int) $user['id']) {
@@ -168,31 +186,26 @@ class BookingController extends BaseController
             $this->redirect('?route=booking/group&code=' . urlencode($group['invite_code']));
         }
 
-        $methods = $paymentWalletModel->getActivePaymentMethods();
-        $selectedCode = 'CASH';
-        foreach ($methods as $m) {
-            if ((int) $m['id'] === $paymentMethodId) {
-                $selectedCode = $m['code'];
-                break;
-            }
-        }
-
         try {
-            // 1. Xác nhận đơn hàng và phát hành vé
             $bookingModel->confirmBookingAndIssueTickets($bookingId, $paymentMethodId);
             (new GroupBookingModel())->markSharedGroupPaid($bookingId);
 
-            // 2. Lấy lại toàn bộ thông tin mới nhất sau khi đã phát hành vé để đổ vào email
             $updatedBooking = $bookingModel->findBookingFull($bookingId);
 
-            // Chỉ gửi email khi SMTP được cấu hình trong môi trường; không lưu thông tin
-            // đăng nhập email trong source và không làm thất bại giao dịch nếu gửi lỗi.
             $mailSent = false;
-            $smtpHost = getenv('MAIL_SMTP_HOST') ?: '';
-            $smtpUsername = getenv('MAIL_SMTP_USERNAME') ?: '';
-            $smtpPassword = getenv('MAIL_SMTP_PASSWORD') ?: '';
-            $fromEmail = getenv('MAIL_FROM_EMAIL') ?: $smtpUsername;
-            if ($smtpHost !== '' && $smtpUsername !== '' && $smtpPassword !== '' && filter_var($fromEmail, FILTER_VALIDATE_EMAIL)) {
+            $smtpHost = $this->getEnvConfig('MAIL_SMTP_HOST');
+            $smtpUsername = $this->getEnvConfig('MAIL_SMTP_USERNAME');
+            $smtpPassword = $this->getEnvConfig('MAIL_SMTP_PASSWORD');
+            $fromEmail = $this->getEnvConfig('MAIL_FROM_EMAIL', $smtpUsername);
+            $recipientEmail = trim((string) ($user['email'] ?? ''));
+
+            if (
+                filter_var($recipientEmail, FILTER_VALIDATE_EMAIL) &&
+                $smtpHost !== '' &&
+                $smtpUsername !== '' &&
+                $smtpPassword !== '' &&
+                filter_var($fromEmail, FILTER_VALIDATE_EMAIL)
+            ) {
                 try {
                     $mail = new PHPMailer(true);
                     $mail->isSMTP();
@@ -201,13 +214,13 @@ class BookingController extends BaseController
                     $mail->Username = $smtpUsername;
                     $mail->Password = $smtpPassword;
                     $mail->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS;
-                    $mail->Port = (int) (getenv('MAIL_SMTP_PORT') ?: 587);
-                    $mail->Timeout = 4;
+                    $mail->Port = (int) ($this->getEnvConfig('MAIL_SMTP_PORT', '587'));
+                    $mail->Timeout = 8;
                     $mail->CharSet = 'UTF-8';
 
                     $customerName = $user['name'] ?? $user['full_name'] ?? 'Khách hàng';
-                    $mail->setFrom($fromEmail, getenv('MAIL_FROM_NAME') ?: 'CineNow Cinema');
-                    $mail->addAddress($user['email'], $customerName);
+                    $mail->setFrom($fromEmail, $this->getEnvConfig('MAIL_FROM_NAME', 'CineNow Cinema'));
+                    $mail->addAddress($recipientEmail, (string) $customerName);
 
                     $orderCode = (string) ($updatedBooking['booking_code'] ?? '');
                     $movieTitle = (string) ($updatedBooking['movie_title'] ?? '');
@@ -224,9 +237,9 @@ class BookingController extends BaseController
                     $escape = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
                     $mail->isHTML(true);
-                    $mail->Subject = '[CineNow] Xác nhận đặt vé thành công - Đơn hàng #' . $orderCode;
-                    $mail->Body = '<h2>Vé điện tử CineNow</h2>'
-                        . '<p>Xin chào ' . $escape((string) $customerName) . ', thanh toán của bạn đã được xác nhận.</p>'
+                    $mail->Subject = '[CineNow] Đặt vé thành công - Đơn hàng #' . $orderCode;
+                    $mail->Body = '<h2>Đặt vé thành công — CineNow</h2>'
+                        . '<p>Xin chào ' . $escape((string) $customerName) . ', đặt vé và thanh toán của bạn đã hoàn tất.</p>'
                         . '<p><strong>Mã đơn:</strong> ' . $escape($orderCode) . '<br>'
                         . '<strong>Phim:</strong> ' . $escape($movieTitle) . '<br>'
                         . '<strong>Phòng:</strong> ' . $escape($roomName) . '<br>'
@@ -234,7 +247,7 @@ class BookingController extends BaseController
                         . '<strong>Ghế:</strong> ' . $escape($seatsText) . '<br>'
                         . '<strong>Tổng thanh toán:</strong> ' . $escape($totalAmount) . '</p>'
                         . '<p>Mã vé: <strong>' . $escape($ticketCode) . '</strong></p>';
-                    $mail->AltBody = "Mã đơn: {$orderCode}\nPhim: {$movieTitle}\nPhòng: {$roomName}\nSuất chiếu: {$showTime}\nGhế: {$seatsText}\nTổng thanh toán: {$totalAmount}\nMã vé: {$ticketCode}";
+                    $mail->AltBody = "Đặt vé thành công!\nMã đơn: {$orderCode}\nPhim: {$movieTitle}\nPhòng: {$roomName}\nSuất chiếu: {$showTime}\nGhế: {$seatsText}\nTổng thanh toán: {$totalAmount}\nMã vé: {$ticketCode}";
                     $mail->send();
                     $mailSent = true;
                 } catch (\Throwable $mailError) {
@@ -242,13 +255,13 @@ class BookingController extends BaseController
                 }
             }
 
-            $this->setFlash(
-                'success',
-                $mailSent
-                    ? 'Thanh toán thành công! Vé điện tử và mã QR đã được phát hành, email xác nhận đã được gửi.'
-                    : 'Thanh toán thành công! Vé điện tử và mã QR đã được phát hành.'
-            );
-            $this->redirect('?route=booking/checkout&id=' . $bookingId);
+            $flashMessage = 'Đặt vé thành công! Vé điện tử và mã QR đã được phát hành.';
+            if ($mailSent) {
+                $flashMessage .= ' Email xác nhận đã được gửi về ' . $recipientEmail . '.';
+            }
+
+            $this->setFlash('success', $flashMessage);
+            $this->redirect('?route=booking/checkout&id=' . $bookingId . '&just_paid=1');
         } catch (\Throwable $e) {
             $this->setFlash('danger', 'Lỗi thanh toán: ' . $e->getMessage());
             $this->redirect('?route=booking/checkout&id=' . $bookingId);

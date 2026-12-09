@@ -53,7 +53,6 @@ class ShowModel extends BaseModel
      */
     public function getSellingShowsGroupedByMovie(?string $date = null): array
     {
-        // Đảm bảo các phim đang chiếu đều có suất chiếu mở bán trong tương lai
         $stmtMissing = $this->db->query("
             SELECT m.id
             FROM movies m
@@ -192,14 +191,12 @@ class ShowModel extends BaseModel
                 'status' => $data['status'] ?? 'selling',
             ]);
 
-            // Nếu phòng chưa có ghế thì tự khởi tạo sơ đồ ghế mặc định
             $roomModel = new RoomModel();
             $roomSeats = $roomModel->getRoomSeats($roomId);
             if (empty($roomSeats)) {
                 $roomModel->generateDefaultSeatsForRoom($roomId);
             }
 
-            // Copy toàn bộ ghế của phòng sang bảng show_seats
             $sqlInsertSeats = "
                 INSERT INTO show_seats (show_id, seat_id, price, status, created_at, updated_at)
                 SELECT :show_id, s.id, (:base_price + st.surcharge),
@@ -303,13 +300,11 @@ class ShowModel extends BaseModel
                 'status' => $status,
             ]);
 
-            // Đảm bảo phòng có sơ đồ ghế và show_seats
             $roomModel = new RoomModel();
             if (empty($roomModel->getRoomSeats($roomId))) {
                 $roomModel->generateDefaultSeatsForRoom($roomId);
             }
 
-            // Nếu đổi sang phòng mới (khi chưa có đơn active), xóa show_seats của phòng cũ
             if ($roomId !== $oldRoomId) {
                 $this->db->prepare("DELETE FROM bookings WHERE show_id = :show_id AND status IN ('cancelled', 'expired')")->execute(['show_id' => $showId]);
                 $this->db->prepare("DELETE FROM show_seats WHERE show_id = :show_id")->execute(['show_id' => $showId]);
@@ -330,7 +325,6 @@ class ShowModel extends BaseModel
                 'room_id' => $roomId,
             ]);
 
-            // Cập nhật lại giá cho các ghế còn trống
             $stmtUpdatePrices = $this->db->prepare("
                 UPDATE show_seats ss
                 INNER JOIN seats s ON s.id = ss.seat_id
@@ -666,69 +660,53 @@ class ShowModel extends BaseModel
                 throw new Exception('Một số ghế không hợp lệ hoặc không thuộc suất chiếu này.');
             }
 
+            $activeExpiresAt = null;
             foreach ($seats as $seat) {
                 $isAvailable = $seat['status'] === 'available';
                 $isHeldBySameUser = $seat['status'] === 'held' && (int) $seat['held_by_user_id'] === $userId;
                 if (!$isAvailable && !$isHeldBySameUser) {
                     throw new Exception("Ghế {$seat['seat_code']} đã có người chọn hoặc không còn trống.");
                 }
-            }
-
-            // Nếu chính user này đang giữ ghế trong một đơn pending cũ chưa thanh toán, chuyển đơn cũ đó sang expired để giải phóng show_seat_id
-            $stmtOldPending = $this->db->prepare("
-                SELECT DISTINCT b.id
-                FROM bookings b
-                INNER JOIN booking_details bd ON bd.booking_id = b.id
-                WHERE b.user_id = ? AND b.status = 'pending' AND bd.show_seat_id IN ({$placeholders})
-                FOR UPDATE
-            ");
-            $stmtOldPending->execute(array_merge([$userId], array_map('intval', $showSeatIds)));
-            $oldPendingIds = array_values(array_unique(array_map('intval', $stmtOldPending->fetchAll(\PDO::FETCH_COLUMN))));
-            if (!empty($oldPendingIds)) {
-                $oldPh = implode(',', array_fill(0, count($oldPendingIds), '?'));
-                $this->db->prepare("UPDATE bookings SET status = 'expired', updated_at = NOW() WHERE id IN ({$oldPh})")->execute($oldPendingIds);
-                $this->db->prepare("
-                    UPDATE show_seats ss
-                    INNER JOIN booking_details bd ON bd.show_seat_id = ss.id
-                    SET ss.status = 'available', ss.held_by_user_id = NULL, ss.hold_expires_at = NULL, ss.updated_at = NOW()
-                    WHERE bd.booking_id IN ({$oldPh}) AND ss.status = 'held'
-                ")->execute($oldPendingIds);
-                $this->db->prepare("
-                    UPDATE concessions c
-                    INNER JOIN (
-                        SELECT concession_id, SUM(quantity) AS quantity
-                        FROM booking_concessions
-                        WHERE booking_id IN ({$oldPh})
-                        GROUP BY concession_id
-                    ) expired_items ON expired_items.concession_id = c.id
-                    SET c.stock = c.stock + expired_items.quantity, c.updated_at = NOW()
-                ")->execute($oldPendingIds);
-                $this->db->prepare("
-                    UPDATE coupons c
-                    INNER JOIN (
-                        SELECT coupon_id, COUNT(*) AS usage_count
-                        FROM coupon_usages
-                        WHERE booking_id IN ({$oldPh})
-                        GROUP BY coupon_id
-                    ) expired_usage ON expired_usage.coupon_id = c.id
-                    SET c.used_count = GREATEST(c.used_count - expired_usage.usage_count, 0),
-                        c.updated_at = NOW()
-                ")->execute($oldPendingIds);
-                $this->db->prepare("DELETE FROM coupon_usages WHERE booking_id IN ({$oldPh})")->execute($oldPendingIds);
-                $this->db->prepare("DELETE FROM booking_details WHERE booking_id IN ({$oldPh})")->execute($oldPendingIds);
+                if ($isHeldBySameUser && !empty($seat['hold_expires_at']) && strtotime((string) $seat['hold_expires_at']) > time()) {
+                    if ($activeExpiresAt === null || strtotime((string) $seat['hold_expires_at']) > strtotime($activeExpiresAt)) {
+                        $activeExpiresAt = (string) $seat['hold_expires_at'];
+                    }
+                }
             }
 
             $holdMinutes = max(1, min(30, $holdMinutes));
-            $sqlUpdate = "UPDATE show_seats
-                          SET status = 'held',
-                              held_by_user_id = ?,
-                              hold_expires_at = DATE_ADD(NOW(), INTERVAL {$holdMinutes} MINUTE),
-                              updated_at = NOW()
-                          WHERE show_id = ? AND id IN ({$placeholders})";
+            $newExpiresAt = date('Y-m-d H:i:s', time() + ($holdMinutes * 60));
 
-            $updateParams = array_merge([$userId, $showId], array_map('intval', $showSeatIds));
-            $stmtUpdate = $this->db->prepare($sqlUpdate);
-            $stmtUpdate->execute($updateParams);
+            $stmtUpdateSingle = $this->db->prepare("
+                UPDATE show_seats
+                SET status = 'held',
+                    held_by_user_id = :user_id,
+                    hold_expires_at = :expires_at,
+                    updated_at = NOW()
+                WHERE id = :seat_id AND show_id = :show_id
+            ");
+
+            foreach ($seats as &$seat) {
+                $isAlreadyHeldValid = $seat['status'] === 'held'
+                    && (int) $seat['held_by_user_id'] === $userId
+                    && !empty($seat['hold_expires_at'])
+                    && strtotime((string) $seat['hold_expires_at']) > time();
+
+                $finalExpiresAt = $isAlreadyHeldValid
+                    ? (string) $seat['hold_expires_at']
+                    : ($activeExpiresAt ?? $newExpiresAt);
+
+                $stmtUpdateSingle->execute([
+                    'user_id' => $userId,
+                    'expires_at' => $finalExpiresAt,
+                    'seat_id' => (int) $seat['id'],
+                    'show_id' => $showId,
+                ]);
+                $seat['status'] = 'held';
+                $seat['held_by_user_id'] = $userId;
+                $seat['hold_expires_at'] = $finalExpiresAt;
+            }
+            unset($seat);
 
             $this->db->commit();
             return $seats;
@@ -738,4 +716,3 @@ class ShowModel extends BaseModel
         }
     }
 }
-

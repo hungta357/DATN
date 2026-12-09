@@ -7,10 +7,18 @@ if (empty($expiresAtRaw) && !empty($booking['booking_time'])) {
     $expiresAtRaw = date('Y-m-d H:i:s', strtotime($booking['booking_time']) + 600);
 }
 
-$isExpiredByTime = !empty($expiresAtRaw) && strtotime($expiresAtRaw) <= time();
+$expiresTs = !empty($expiresAtRaw) ? strtotime($expiresAtRaw) : (time() + 600);
+$remainingSeconds = max(0, $expiresTs - time());
+$isExpiredByTime = ($remainingSeconds <= 0);
 $isPendingActive = ($booking['status'] === 'pending') && !$isExpiredByTime;
-?>
 
+$initMins = str_pad((string) floor($remainingSeconds / 60), 2, '0', STR_PAD_LEFT);
+$initSecs = str_pad((string) ($remainingSeconds % 60), 2, '0', STR_PAD_LEFT);
+
+$showSuccessModal = ($booking['status'] === 'confirmed') && (($_GET['just_paid'] ?? '') === '1');
+$seatCodesList = array_map(static fn($s) => $s['seat_code'] ?? '', $booking['seats'] ?? []);
+$seatCodesText = implode(', ', array_filter($seatCodesList));
+?>
 
 <div class="container py-4">
     <?php if ($booking['status'] === 'pending'): ?>
@@ -27,14 +35,15 @@ $isPendingActive = ($booking['status'] === 'pending') && !$isExpiredByTime;
             <div class="text-end">
                 <span id="countdown-timer"
                       class="badge bg-danger text-white fs-4 px-3 py-2 font-monospace"
-                      data-expires-at="<?= htmlspecialchars($expiresAtRaw, ENT_QUOTES, 'UTF-8') ?>">
-                    <?= $isExpiredByTime ? '00:00' : '10:00' ?>
+                      data-expires-at="<?= htmlspecialchars($expiresAtRaw, ENT_QUOTES, 'UTF-8') ?>"
+                      data-remaining-seconds="<?= (int) $remainingSeconds ?>">
+                    <?= $initMins . ':' . $initSecs ?>
                 </span>
             </div>
         </div>
     <?php endif; ?>
 
-    <!-- Giao diện khung đếm ngược -->
+    <!-- Giao diện khung chi tiết đơn & thanh toán / vé QR -->
     <div class="row g-4">
         <div class="col-lg-7">
             <div class="card border-0 shadow-sm bg-white rounded-4 mb-4">
@@ -97,7 +106,7 @@ $isPendingActive = ($booking['status'] === 'pending') && !$isExpiredByTime;
             </div>
         </div>
 
-        <div class="col-lg-5">
+        <div class="col-lg-5" id="qr-ticket-section">
             <?php if ($isPendingActive): ?>
                 <div class="card border-0 shadow-sm bg-white rounded-4 overflow-hidden">
                     <div class="p-3 text-white oswald-font fs-5 text-uppercase" style="background: var(--beta-gradient);">
@@ -135,7 +144,7 @@ $isPendingActive = ($booking['status'] === 'pending') && !$isExpiredByTime;
                 </div>
             <?php elseif ($booking['status'] === 'confirmed'): ?>
                 <div class="card border-0 shadow-sm bg-white rounded-4 overflow-hidden">
-                    <div class="card-header bg-success text-white oswald-font fs-5 text-uppercase d-flex justify-content-between align-items-center">
+                    <div class="card-header bg-success text-white oswald-font fs-5 text-uppercase d-flex justify-content-between align-items-center py-3">
                         <span><i class="bi bi-qr-code-scan me-1"></i> VÉ ĐIỆN TỬ QR CODE ĐÃ PHÁT HÀNH</span>
                         <button type="button" class="btn btn-sm btn-light text-dark fw-bold" onclick="window.print()">
                             <i class="bi bi-printer-fill me-1"></i> In vé
@@ -172,7 +181,101 @@ $isPendingActive = ($booking['status'] === 'pending') && !$isExpiredByTime;
     </div>
 </div>
 
-<!-- Tạo bộ đếm ngược 10 phút thanh toán bằng JS -->
+<!-- POPUP NỔI GIỮA MÀN HÌNH KHI ĐẶT VÉ & THANH TOÁN THÀNH CÔNG -->
+<?php if ($showSuccessModal): ?>
+<div id="bookingSuccessOverlay"
+     style="position:fixed;inset:0;background:rgba(15,23,42,0.65);backdrop-filter:blur(4px);z-index:1060;display:flex;align-items:center;justify-content:center;padding:16px;animation:fadeInOverlay .25s ease;">
+    <div class="bg-white rounded-4 shadow-lg border-0 text-center p-4 p-md-5 position-relative"
+         style="max-width:460px;width:100%;animation:popInModal .3s cubic-bezier(.16,1,.3,1);">
+        <button type="button" id="closeSuccessModalX"
+                class="btn-close position-absolute top-0 end-0 m-3" aria-label="Đóng"></button>
+
+        <div class="mx-auto mb-3 d-flex align-items-center justify-content-center rounded-circle bg-success bg-opacity-10 text-success"
+             style="width:76px;height:76px;">
+            <i class="bi bi-check-circle-fill" style="font-size:44px;"></i>
+        </div>
+
+        <h4 class="fw-bold text-success mb-1">Đặt vé thành công!</h4>
+        <p class="text-muted small mb-3">
+            Thanh toán đã hoàn tất. Vé điện tử và mã QR của bạn đã sẵn sàng sử dụng tại rạp.
+        </p>
+
+        <div class="bg-light border rounded-3 p-3 text-start small mb-4">
+            <div class="d-flex justify-content-between mb-1">
+                <span class="text-muted">Mã đơn hàng:</span>
+                <strong class="text-dark">#<?= htmlspecialchars($booking['booking_code']) ?></strong>
+            </div>
+            <div class="d-flex justify-content-between mb-1">
+                <span class="text-muted">Phim:</span>
+                <strong class="text-end" style="color: var(--beta-blue);max-width:240px;"><?= htmlspecialchars($booking['movie_title']) ?></strong>
+            </div>
+            <div class="d-flex justify-content-between mb-1">
+                <span class="text-muted">Suất chiếu:</span>
+                <strong><?= date('H:i - d/m/Y', strtotime($booking['start_time'])) ?> (<?= htmlspecialchars($booking['room_name']) ?>)</strong>
+            </div>
+            <div class="d-flex justify-content-between mb-1">
+                <span class="text-muted">Ghế đã đặt:</span>
+                <strong class="text-danger"><?= htmlspecialchars($seatCodesText) ?></strong>
+            </div>
+            <div class="d-flex justify-content-between border-top pt-2 mt-2">
+                <span class="text-muted">Tổng thanh toán:</span>
+                <strong class="text-success fs-6"><?= number_format((float) $booking['total_amount']) ?> VNĐ</strong>
+            </div>
+        </div>
+
+        <div class="d-grid gap-2">
+            <button type="button" id="btnViewQrTickets" class="btn btn-success fw-bold py-2 rounded-3">
+                <i class="bi bi-qr-code-scan me-1"></i> XEM MÃ QR & IN VÉ NGAY
+            </button>
+            <a href="?route=booking/my" class="btn btn-outline-secondary btn-sm py-2 rounded-3">
+                Xem danh sách vé đã đặt
+            </a>
+        </div>
+    </div>
+</div>
+
+<style>
+@keyframes fadeInOverlay {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+@keyframes popInModal {
+    from { opacity: 0; transform: scale(0.88) translateY(12px); }
+    to { opacity: 1; transform: scale(1) translateY(0); }
+}
+</style>
+
+<script>
+(function () {
+    const overlay = document.getElementById('bookingSuccessOverlay');
+    const closeX = document.getElementById('closeSuccessModalX');
+    const btnViewQr = document.getElementById('btnViewQrTickets');
+    const qrSection = document.getElementById('qr-ticket-section');
+    if (!overlay) return;
+
+    function closeModal() {
+        overlay.remove();
+        // Xóa tham số just_paid=1 trên URL để F5 không bật lại popup
+        if (window.history && window.history.replaceState) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('just_paid');
+            window.history.replaceState({}, '', url.toString());
+        }
+    }
+
+    closeX?.addEventListener('click', closeModal);
+    overlay.addEventListener('click', function (e) {
+        if (e.target === overlay) closeModal();
+    });
+    btnViewQr?.addEventListener('click', function () {
+        closeModal();
+        qrSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+})();
+</script>
+<?php endif; ?>
+
+<!-- Tạo bộ đếm ngược thanh toán bằng JS theo số giây còn lại từ Server -->
 <?php if ($booking['status'] === 'pending'): ?>
 <script>
 (function () {
@@ -181,41 +284,42 @@ $isPendingActive = ($booking['status'] === 'pending') && !$isExpiredByTime;
     const submitBtn = document.getElementById('btn-pay-submit');
     if (!timerEl) return;
 
-    const rawExpires = (timerEl.dataset.expiresAt || '').trim();
-    const targetMs = rawExpires
-        ? new Date(rawExpires.replace(' ', 'T')).getTime()
-        : (Date.now() + 10 * 60 * 1000);
+    let remaining = parseInt(timerEl.dataset.remainingSeconds || '0', 10);
+    if (Number.isNaN(remaining) || remaining < 0) remaining = 0;
 
-    function tick() {
-        const diffSec = Math.floor((targetMs - Date.now()) / 1000);
-        if (diffSec <= 0) {
-            timerEl.textContent = '00:00';
-            if (submitBtn) {
-                submitBtn.disabled = true;
-                submitBtn.classList.add('disabled', 'opacity-50');
-            }
-            if (bannerEl) {
-                bannerEl.classList.remove('alert-danger');
-                bannerEl.classList.add('alert-secondary');
-                bannerEl.innerHTML = `
-                    <div class="d-flex align-items-center gap-2 text-danger fw-bold">
-                        <i class="bi bi-x-circle-fill fs-5"></i>
-                        <span>Đã hết thời gian giữ ghế! Vui lòng quay lại trang chọn ghế để đặt lại.</span>
-                    </div>
-                    <a href="?route=schedule" class="btn btn-sm btn-danger fw-bold">Chọn suất chiếu khác</a>
-                `;
-            }
-            clearInterval(timerId);
-            return;
+    function expireNow() {
+        timerEl.textContent = '00:00';
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.classList.add('disabled', 'opacity-50');
         }
-
-        const mins = Math.floor(diffSec / 60);
-        const secs = diffSec % 60;
-        timerEl.textContent = String(mins).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+        if (bannerEl) {
+            bannerEl.classList.remove('alert-danger');
+            bannerEl.classList.add('alert-secondary');
+            bannerEl.innerHTML = `
+                <div class="d-flex align-items-center gap-2 text-danger fw-bold">
+                    <i class="bi bi-x-circle-fill fs-5"></i>
+                    <span>Đã hết thời gian giữ ghế! Vui lòng quay lại trang chọn ghế để đặt lại.</span>
+                </div>
+                <a href="?route=schedule" class="btn btn-sm btn-danger fw-bold">Chọn suất chiếu khác</a>
+            `;
+        }
+        clearInterval(timerId);
     }
 
-    tick();
-    const timerId = setInterval(tick, 1000);
+    function render() {
+        if (remaining <= 0) {
+            expireNow();
+            return;
+        }
+        const mins = Math.floor(remaining / 60);
+        const secs = remaining % 60;
+        timerEl.textContent = String(mins).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+        remaining -= 1;
+    }
+
+    render();
+    const timerId = setInterval(render, 1000);
 })();
 </script>
 <?php endif; ?>

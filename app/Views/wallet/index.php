@@ -55,6 +55,10 @@ $accountName = 'CINENOW';         // Tên chủ tài khoản
                                  class="img-fluid rounded border bg-white p-1"
                                  style="max-width: 185px;">
 
+                            <div id="qrFallbackNote" class="small text-warning-emphasis bg-warning-subtle border border-warning-subtle rounded p-2 mt-2 d-none">
+                                Không tải được ảnh QR lúc này. Bạn vẫn có thể chuyển khoản theo thông tin bên dưới rồi bấm kiểm tra.
+                            </div>
+
                             <div id="bankInfoBox" class="mt-2 pt-2 border-top text-start small">
                                 <div>Ngân hàng: <strong><?= htmlspecialchars($bankName) ?> (<?= htmlspecialchars($bankCode) ?>)</strong></div>
                                 <div>STK: <strong id="bankAccText"><?= htmlspecialchars($accountNo) ?></strong></div>
@@ -162,6 +166,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const channelSelect = document.getElementById('paymentChannel');
     const qrHeading = document.getElementById('qrHeading');
     const qrImage = document.getElementById('paymentQrImage');
+    const qrFallbackNote = document.getElementById('qrFallbackNote');
     const bankInfoBox = document.getElementById('bankInfoBox');
     const transferMemoText = document.getElementById('transferMemoText');
     const gatewayRefText = document.getElementById('gatewayRefText');
@@ -275,6 +280,9 @@ document.addEventListener('DOMContentLoaded', function () {
             transferMemoText.textContent = memo;
         }
 
+        qrFallbackNote?.classList.add('d-none');
+        qrImage.classList.remove('d-none');
+
         if (channel === 'VIETQR') {
             qrHeading.textContent = 'Quét mã QR Ngân hàng để chuyển khoản';
             bankInfoBox.classList.remove('d-none');
@@ -289,6 +297,11 @@ document.addEventListener('DOMContentLoaded', function () {
             qrImage.src = `https://img.vietqr.io/image/${encodeURIComponent(bankCode)}-${encodeURIComponent(accountNo)}-compact2.png?amount=${amount}&addInfo=${encodeURIComponent('MOMO_' + memo)}&accountName=${encodeURIComponent(accountName)}`;
         }
     }
+
+    qrImage?.addEventListener('error', function () {
+        qrImage.classList.add('d-none');
+        qrFallbackNote?.classList.remove('d-none');
+    });
 
     simulateGatewayBtn?.addEventListener('click', function () {
         if (remainingSeconds <= 0) {

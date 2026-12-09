@@ -8,7 +8,7 @@
     </nav>
 
     <form method="POST" action="?route=booking/create" id="bookingForm">
-<input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+        <input type="hidden" name="_token" value="<?= htmlspecialchars($_SESSION['_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
         <input type="hidden" name="show_id" value="<?= (int) $show['id'] ?>">
 
         <div class="row g-4">
@@ -61,6 +61,9 @@
                                     if (stripos($seat['seat_type_name'], 'Couple') !== false && !$isSelectable) {
                                         $cssClass .= ' seat-couple';
                                     }
+                                    if ($isOwnHeld) {
+                                        $cssClass .= ' seat-selected';
+                                    }
                                     $seatTitle = $seat['seat_code'] . ' (' . $seat['seat_type_name'] . ') - ' . number_format((float) $seat['price']) . 'đ';
                                     if ($isOwnHeld) {
                                         $seatTitle .= ' - Đang được giữ bởi bạn (có thể chọn lại)';
@@ -74,7 +77,8 @@
                                                    value="<?= (int) $seat['id'] ?>"
                                                    data-code="<?= htmlspecialchars($seat['seat_code']) ?>"
                                                    data-price="<?= (float) $seat['price'] ?>"
-                                                   class="d-none seat-checkbox">
+                                                   class="d-none seat-checkbox"
+                                                   <?= $isOwnHeld ? 'checked' : '' ?>>
                                         <?php endif; ?>
                                         <?= htmlspecialchars($seat['seat_code']) ?>
                                     </label>
@@ -309,5 +313,6 @@ document.addEventListener('DOMContentLoaded', function () {
 
     seatCheckboxes.forEach(cb => cb.addEventListener('change', recalc));
     concessionInputs.forEach(inp => inp.addEventListener('input', recalc));
+    recalc();
 });
 </script>
