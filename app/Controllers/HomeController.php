@@ -55,24 +55,28 @@ class HomeController extends BaseController
      * Trang LỊCH CHIẾU THEO NGÀY (Beta Cinemas style - cho 1 rạp duy nhất)
      */
     public function schedule(): void
-    {
-        $movieModel = new MovieModel();
-        $showModel = new ShowModel();
-        $userModel = new UserModel();
+{
+    $movieModel = new MovieModel();
+    $showModel = new ShowModel();
+    $userModel = new UserModel();
 
-        $selectedDate = $_GET['date'] ?? '';
-        $movies = $movieModel->getMovies('now_showing');
-        $showsByMovie = $showModel->getSellingShowsGroupedByMovie($selectedDate ?: null);
-        $cinemaInfo = $userModel->getCinemaInfo();
+    $selectedDate = $_GET['date'] ?? '';
 
-        $this->view('home/schedule', [
-            'pageTitle' => 'Lịch chiếu theo ngày - ' . $cinemaInfo['name'],
-            'movies' => $movies,
-            'showsByMovie' => $showsByMovie,
-            'selectedDate' => $selectedDate,
-            'cinemaInfo' => $cinemaInfo,
-        ]);
-    }
+    // Sửa đúng cách lấy danh sách phim
+    $result = $movieModel->getMovies('now_showing');
+    $movies = $result['movies'];
+
+    $showsByMovie = $showModel->getSellingShowsGroupedByMovie($selectedDate ?: null);
+    $cinemaInfo = $userModel->getCinemaInfo();
+
+    $this->view('home/schedule', [
+        'pageTitle' => 'Lịch chiếu theo ngày - ' . $cinemaInfo['name'],
+        'movies' => $movies,
+        'showsByMovie' => $showsByMovie,
+        'selectedDate' => $selectedDate,
+        'cinemaInfo' => $cinemaInfo,
+    ]);
+}
 
     /**
      * Trang GIÁ VÉ của rạp
