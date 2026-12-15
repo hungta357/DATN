@@ -79,6 +79,12 @@ try {
     }
     $pdo->exec($authSecuritySql);
 
+    $passwordResetSql = file_get_contents(__DIR__ . '/database/password_reset_feature.sql');
+    if ($passwordResetSql === false) {
+        throw new RuntimeException('Không đọc được database/password_reset_feature.sql.');
+    }
+    $pdo->exec($passwordResetSql);
+
     // 3. Nạp dữ liệu mẫu từ seed_sample_data.sql
     $seedSql = file_get_contents(__DIR__ . '/database/seed_sample_data.sql');
     $pdo->exec($seedSql);

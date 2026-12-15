@@ -15,5 +15,5 @@ start http://localhost:8000
 echo Dang khoi dong PHP Server tai: http://localhost:8000
 echo (Giu cua so nay mo khi su dung web. Nhan Ctrl+C de dung server)
 echo.
-"%PHP_BIN%" -S localhost:8000 -t "%~dp0"
+"%PHP_BIN%" -S localhost:8000 -t "%~dp0" "%~dp0router.php"
 pause

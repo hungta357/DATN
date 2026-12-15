@@ -31,5 +31,14 @@ return [
         'password' => getenv('DB_PASSWORD') ?: '',
         'charset' => 'utf8mb4',
     ],
+    'mail' => [
+        'smtp_host' => getenv('MAIL_SMTP_HOST') ?: '',
+        'smtp_port' => (int) (getenv('MAIL_SMTP_PORT') ?: 587),
+        'smtp_username' => getenv('MAIL_SMTP_USERNAME') ?: '',
+        'smtp_password' => getenv('MAIL_SMTP_PASSWORD') ?: '',
+        'smtp_encryption' => getenv('MAIL_SMTP_ENCRYPTION') ?: 'tls',
+        'from_email' => getenv('MAIL_FROM_EMAIL') ?: '',
+        'from_name' => getenv('MAIL_FROM_NAME') ?: 'CineNow Cinema',
+    ],
 ];
 

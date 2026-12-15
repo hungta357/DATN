@@ -72,8 +72,18 @@ use App\Controllers\IncidentController;
 use App\Controllers\StaffShiftController;
 use App\Controllers\TicketSecurityController;
 use App\Controllers\WalletController;
+use App\Controllers\ForgotPasswordController;
 
 $route = $_GET['route'] ?? 'home';
+$requestPath = parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH) ?: '';
+$prettyRoutes = [
+    '/forgot-password' => 'forgot-password',
+    '/verify-reset-otp' => 'verify-reset-otp',
+    '/reset-password' => 'reset-password',
+];
+if (empty($_GET['route']) && isset($prettyRoutes[$requestPath])) {
+    $route = $prettyRoutes[$requestPath];
+}
 
 switch ($route) {
     // --- NHÁNH 1: AUTH / USERS ---
@@ -88,6 +98,18 @@ switch ($route) {
         break;
     case 'auth/logout':
         (new AuthController())->logout();
+        break;
+    case 'forgot-password':
+        (new ForgotPasswordController())->forgot();
+        break;
+    case 'auth/password/resend':
+        (new ForgotPasswordController())->resend();
+        break;
+    case 'verify-reset-otp':
+        (new ForgotPasswordController())->verifyOtp();
+        break;
+    case 'reset-password':
+        (new ForgotPasswordController())->resetPassword();
         break;
 
     // --- NHÁNH 2 & 7: TRANG CHỦ BETA CINEMA / LỊCH CHIẾU / GIÁ VÉ / ƯU ĐÃI / THÔNG TIN RẠP ---

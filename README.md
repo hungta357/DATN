@@ -34,6 +34,11 @@
 
 Có thể chạy `run-server.bat` trên Windows để tự khởi tạo database và mở server. Nếu PHP không nằm ở đường dẫn Laragon được khai báo sẵn trong file BAT, hãy bảo đảm lệnh `php` đã có trong PATH.
 
+### 2.1 Cấu hình SMTP quên mật khẩu
+
+Sao chép `.env.example` thành `.env`, sau đó cấu hình `MAIL_SMTP_HOST`, `MAIL_SMTP_PORT`, `MAIL_SMTP_USERNAME`, `MAIL_SMTP_PASSWORD`, `MAIL_FROM_EMAIL`, `MAIL_FROM_NAME` và `MAIL_SMTP_ENCRYPTION`.
+Không commit file `.env` hoặc mật khẩu SMTP vào source control.
+
 ## 3. Tài khoản mẫu
 
 Sau khi chạy `php setup.php`:
@@ -59,6 +64,7 @@ Sau khi chạy `php setup.php`:
 - Script setup tự bổ sung lịch chiếu cho 7 ngày tiếp theo (tối đa 2 phòng × 5 khung giờ/ngày) và sinh sơ đồ ghế cho từng suất; chạy lại không tạo trùng suất cùng phòng/giờ.
 - Lịch chiếu, bảng giá, thông tin rạp và ưu đãi.
 - Đăng ký, đăng nhập, phân quyền theo vai trò.
+- Quên mật khẩu bằng email OTP: yêu cầu reset, xác thực OTP 6 số, reset token một lần và mật khẩu mới.
 - Trang tài khoản cho phép thành viên cập nhật họ tên, email và số điện thoại.
 - Đăng nhập sai 5 lần sẽ bị tạm khóa 15 phút theo tài khoản và địa chỉ IP.
 - Chọn ghế, tạo đơn đặt vé, thanh toán bằng phương thức đã cấu hình.

@@ -55,6 +55,9 @@
                         <button type="submit" class="btn btn-beta-buy w-100 py-3 fw-semibold">ĐĂNG NHẬP</button>
                     </form>
                     <hr class="my-4">
+                    <p class="small text-center mb-2">
+                        <a href="?route=forgot-password" class="fw-bold text-decoration-none" style="color: var(--beta-orange);">Quên mật khẩu?</a>
+                    </p>
                     <p class="small text-muted text-center mb-0">
                         Chưa có tài khoản?
                         <a href="?route=auth/register" class="fw-bold text-decoration-none" style="color: var(--beta-orange);">Đăng ký thành viên</a>

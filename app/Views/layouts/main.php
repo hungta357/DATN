@@ -553,6 +553,22 @@ $headerCinema = $cinemaInfo ?? $userModelHeader->getCinemaInfo();
         confirmation.addEventListener('input', validateConfirmation);
         form.addEventListener('submit', validateConfirmation);
     });
+
+    document.querySelectorAll('form[data-loading-submit]').forEach((form) => {
+        form.addEventListener('submit', () => {
+            const button = form.querySelector('button[type="submit"]');
+            if (!button || button.disabled) return;
+            button.disabled = true;
+            const originalText = button.textContent;
+            button.textContent = 'Đang xử lý...';
+            setTimeout(() => {
+                if (document.contains(button)) {
+                    button.disabled = false;
+                    button.textContent = originalText;
+                }
+            }, 5000);
+        });
+    });
 </script>
 </body>
 </html>
