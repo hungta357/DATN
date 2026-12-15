@@ -160,4 +160,38 @@ class MovieModel extends BaseModel
             return 'hidden';
         }
     }
+
+    public function findGenre(int $id): ?array
+    {
+        $stmt = $this->db->prepare("SELECT * FROM genres WHERE id = :id LIMIT 1");
+        $stmt->execute(['id' => $id]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    public function createGenre(array $data): int
+    {
+        $stmt = $this->db->prepare("INSERT INTO genres (name, slug, created_at, updated_at) VALUES (:name, :slug, NOW(), NOW())");
+        $stmt->execute([
+            'name' => $data['name'],
+            'slug' => $data['slug'],
+        ]);
+        return (int) $this->db->lastInsertId();
+    }
+
+    public function updateGenre(int $id, array $data): void
+    {
+        $stmt = $this->db->prepare("UPDATE genres SET name = :name, slug = :slug, updated_at = NOW() WHERE id = :id");
+        $stmt->execute([
+            'id'   => $id,
+            'name' => $data['name'],
+            'slug' => $data['slug'],
+        ]);
+    }
+
+    public function deleteGenre(int $id): void
+    {
+        $this->db->prepare("DELETE FROM movie_genres WHERE genre_id = :id")->execute(['id' => $id]);
+        $this->db->prepare("DELETE FROM genres WHERE id = :id")->execute(['id' => $id]);
+    }
 }

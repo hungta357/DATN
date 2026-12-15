@@ -199,6 +199,12 @@ switch ($route) {
     case 'admin/movie/delete':
         (new AdminController())->deleteMovie();
         break;
+    case 'admin/genre/save':
+        (new AdminController())->saveGenre();
+        break;
+    case 'admin/genre/delete':
+        (new AdminController())->deleteGenre();
+        break;
     case 'admin/room/save':
         (new AdminController())->saveRoom();
         break;

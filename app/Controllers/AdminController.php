@@ -62,10 +62,31 @@ class AdminController extends BaseController
             }
         }
 
+        $editGenre = null;
+        if ($isAdmin && $tab === 'genres' && !empty($_GET['edit_genre_id'])) {
+            $editGenre = $movieModel->findGenre((int) $_GET['edit_genre_id']);
+        }
+
         $editShow = null;
         if ($isAdmin && $tab === 'shows' && !empty($_GET['edit_show_id'])) {
             $editShow = $showModel->findShowWithDetails((int) $_GET['edit_show_id']);
         }
+
+        // ===== Phân trang + bộ lọc phim =====
+        $moviePage     = max(1, (int)($_GET['page'] ?? 1));
+        $movieStatus   = isset($_GET['status']) && is_string($_GET['status']) ? $_GET['status'] : '';
+        $movieKeyword  = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
+        $movieGenreId  = (int)($_GET['genre_id'] ?? 0);
+
+        $movieResult = $isAdmin
+            ? $movieModel->getMovies(
+                $movieStatus !== '' ? $movieStatus : null,
+                $movieKeyword !== '' ? $movieKeyword : null,
+                $movieGenreId > 0 ? $movieGenreId : null,
+                $moviePage,
+                10
+            )
+            : ['movies' => [], 'total' => 0, 'page' => 1, 'per_page' => 10, 'total_pages' => 1];
 
         $this->view('admin/dashboard', [
             'pageTitle' => 'Hệ Thống Quản Trị Rạp Chiếu Phim - CineNow Admin',
@@ -76,9 +97,17 @@ class AdminController extends BaseController
             'overviewStats' => $isAdmin ? $bookingModel->getOverviewStats() : [],
             'analytics' => $isAdmin ? $bookingModel->getDetailedAnalytics() : [],
             'users' => $isAdmin ? $userModel->getAllUsersWithRoles() : [],
-            'movies' => $isAdmin ? $movieModel->getAllMoviesWithGenres() : [],
+            'movies'            => $movieResult['movies'],
+            'moviePage'         => $movieResult['page'],
+            'movieTotalPages'   => $movieResult['total_pages'],
+            'movieTotal'        => $movieResult['total'],
+            'movieFilter'       => [
+                'status'   => $movieStatus,
+                'q'        => $movieKeyword,
+                'genre_id' => $movieGenreId,
+            ],
             'editMovie' => $editMovie,
-            'genres' => $isAdmin ? $movieModel->getAllGenres() : [],
+            'editGenre' => $editGenre,
             'rooms' => $isAdmin ? $roomModel->all('id ASC') : [],
             'seatTypes' => $isAdmin ? $roomModel->getAllSeatTypes() : [],
             'shows' => $isAdmin ? $showModel->getAllShowsWithDetails() : [],
@@ -642,5 +671,47 @@ class AdminController extends BaseController
             }
         }
         $this->redirect('?route=admin&tab=concessions');
+    }
+
+    public function saveGenre(): void
+    {
+        $this->requireRole(['admin']);
+        $movieModel = new MovieModel();
+
+        $genreId = (int) ($_POST['genre_id'] ?? 0);
+        $name = trim($_POST['name'] ?? '');
+
+        if ($name === '') {
+            $this->setFlash('danger', 'Vui lòng nhập tên thể loại.');
+            $this->redirect('?route=admin&tab=genres');
+        }
+
+        $slug = strtolower(trim((string) preg_replace('/[^a-zA-Z0-9]+/', '-', $name), '-'));
+        if ($slug === '') {
+            $slug = 'genre-' . time();
+        }
+
+        if ($genreId > 0 && $movieModel->findGenre($genreId)) {
+            $movieModel->updateGenre($genreId, ['name' => $name, 'slug' => $slug]);
+            $this->setFlash('success', 'Đã cập nhật thể loại.');
+        } else {
+            $movieModel->createGenre(['name' => $name, 'slug' => $slug]);
+            $this->setFlash('success', 'Đã thêm thể loại mới.');
+        }
+
+        $this->redirect('?route=admin&tab=genres');
+    }
+
+    public function deleteGenre(): void
+    {
+        $this->requireRole(['admin']);
+        $genreId = (int) ($_POST['genre_id'] ?? 0);
+
+        if ($genreId > 0) {
+            (new MovieModel())->deleteGenre($genreId);
+            $this->setFlash('success', 'Đã xóa thể loại.');
+        }
+
+        $this->redirect('?route=admin&tab=genres');
     }
 }

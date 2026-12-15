@@ -248,6 +248,81 @@ $nowShowingMoviesCount = count(array_filter($movies ?? [], static fn(array $m): 
             </div>
         </div>
 
+    <?php elseif ($tab === 'genres'): ?>
+    <div class="row g-4">
+        <div class="col-md-4">
+            <div class="card border-0 shadow-sm bg-white">
+                <div class="card-header bg-white fw-bold d-flex justify-content-between align-items-center">
+                    <span><?= !empty($editGenre) ? 'Sửa Thể loại #' . (int)$editGenre['id'] : 'Thêm Thể loại' ?></span>
+                    <?php if (!empty($editGenre)): ?>
+                        <a href="?route=admin&tab=genres" class="btn btn-sm btn-outline-secondary py-0">Hủy</a>
+                    <?php endif; ?>
+                </div>
+                <div class="card-body">
+                    <form method="POST" action="?route=admin/genre/save">
+                        <input type="hidden" name="_token" value="<?= $csrfToken ?>">
+                        <?php if (!empty($editGenre)): ?>
+                            <input type="hidden" name="genre_id" value="<?= (int)$editGenre['id'] ?>">
+                        <?php endif; ?>
+                        <div class="mb-3">
+                            <label class="form-label small">Tên thể loại *</label>
+                            <input type="text" name="name" class="form-control form-control-sm"
+                                   value="<?= htmlspecialchars($editGenre['name'] ?? '') ?>" required>
+                        </div>
+                        <button type="submit" class="btn btn-primary btn-sm w-100">
+                            <?= !empty($editGenre) ? 'Cập nhật Thể loại' : 'Thêm Thể loại' ?>
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-8">
+            <div class="card border-0 shadow-sm bg-white">
+                <div class="card-header bg-white fw-bold">
+                    Danh sách Thể loại (<?= count($genres) ?>)
+                </div>
+                <div class="card-body p-0">
+                    <div class="table-responsive">
+                        <table class="table table-sm mb-0 align-middle small">
+                            <thead class="table-light">
+                                <tr>
+                                    <th class="ps-3">ID</th>
+                                    <th>Tên thể loại</th>
+                                    <th>Slug</th>
+                                    <th class="pe-3 text-end">Thao tác</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php if (empty($genres)): ?>
+                                    <tr><td colspan="4" class="text-center text-muted py-4">Chưa có thể loại nào</td></tr>
+                                <?php else: ?>
+                                    <?php foreach ($genres as $g): ?>
+                                        <tr>
+                                            <td class="ps-3">#<?= (int)$g['id'] ?></td>
+                                            <td class="fw-semibold"><?= htmlspecialchars($g['name']) ?></td>
+                                            <td><code><?= htmlspecialchars($g['slug']) ?></code></td>
+                                            <td class="pe-3 text-end">
+                                                <a href="?route=admin&tab=genres&edit_genre_id=<?= (int)$g['id'] ?>"
+                                                   class="btn btn-sm btn-outline-primary">Sửa</a>
+                                                <form method="POST" action="?route=admin/genre/delete" class="d-inline"
+                                                      onsubmit="return confirm('Xóa thể loại này?');">
+                                                    <input type="hidden" name="_token" value="<?= $csrfToken ?>">
+                                                    <input type="hidden" name="genre_id" value="<?= (int)$g['id'] ?>">
+                                                    <button type="submit" class="btn btn-sm btn-outline-danger">Xóa</button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                <?php endif; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    
     <?php elseif ($tab === 'movies'): ?>
         <?php
         $editingMovie = $editMovie ?? null;
